@@ -174,8 +174,8 @@ pub fn draw_screen(ctx: &mut DrawCtx<'_>, f: &mut Frame<'_>) {
 /// Shell layout: main area + optional 25% sidebar strip on the right.
 pub fn split_shell(area: Rect, sidebar_open: bool) -> (Rect, Option<Rect>) {
     if sidebar_open {
-        let split = Layout::horizontal([Constraint::Min(60), Constraint::Percentage(25)])
-            .split(area);
+        let split =
+            Layout::horizontal([Constraint::Min(60), Constraint::Percentage(25)]).split(area);
         (split[0], Some(split[1]))
     } else {
         (area, None)
@@ -196,7 +196,9 @@ pub fn render_sidebar_overlay(
     area: Option<Rect>,
     theme: &Theme,
 ) {
-    if sidebar.open && let Some(area) = area {
+    if sidebar.open
+        && let Some(area) = area
+    {
         sidebar.render(f, area, theme);
     }
 }
@@ -215,7 +217,8 @@ pub fn render_artwork(
     area: Rect,
     img: &mut Option<ratatui_image::protocol::StatefulProtocol>,
 ) {
-    if let Some(protocol) = img {
+    let mut encoding_failed = false;
+    if let Some(protocol) = img.as_mut() {
         // Size of the image once resized to the area to fit
         let img_size = protocol.size_for(
             ratatui_image::Resize::Scale(None),
@@ -237,11 +240,13 @@ pub fn render_artwork(
             img_place,
             protocol,
         );
-        if let Some(x) = protocol.last_encoding_result()
-            && let Err(e) = x
-        {
-            panic!("Error with last encoding result for image '{e}'");
+        if let Some(Err(e)) = protocol.last_encoding_result() {
+            warn!(?e, "artwork: encoding failed, dropping image");
+            encoding_failed = true;
         }
+    }
+    if encoding_failed {
+        *img = None;
     }
 }
 
@@ -265,11 +270,7 @@ impl SearchView<'_> {
                 Block::bordered()
                     .title_top("Search")
                     .title_alignment(HorizontalAlignment::Center)
-                    .style(
-                        Style::default()
-                            .fg(theme.player_fg())
-                            .bg(theme.player_bg()),
-                    ),
+                    .style(Style::default().fg(theme.player_fg()).bg(theme.player_bg())),
             )
             .render(areas[0], f.buffer_mut());
         if self.results.is_empty() {
@@ -370,10 +371,7 @@ pub struct SuggestionState {
     /// First visible grid row.
     pub scrolltop: usize,
     /// Thumbnail protocols by video id, filled in the background.
-    pub thumbs: std::collections::HashMap<
-        String,
-        ratatui_image::protocol::StatefulProtocol,
-    >,
+    pub thumbs: std::collections::HashMap<String, ratatui_image::protocol::StatefulProtocol>,
     pub loader: Loader,
     /// A fetch (initial or next page) is in flight.
     pub loading: bool,
@@ -466,8 +464,7 @@ impl SuggestionState {
                 let id = self.items[idx].1.get_id();
                 if let Some(protocol) = self.thumbs.get_mut(&id) {
                     f.render_stateful_widget(
-                        StatefulImage::default()
-                            .resize(ratatui_image::Resize::Scale(None)),
+                        StatefulImage::default().resize(ratatui_image::Resize::Scale(None)),
                         thumb_area,
                         protocol,
                     );
@@ -476,14 +473,9 @@ impl SuggestionState {
                 }
                 let title_y = msgs.y + thumb_h;
                 if title_y < msgs.y + msgs.height {
-                    let title_area = Rect::new(
-                        msgs.x,
-                        title_y,
-                        msgs.width,
-                        msgs.y + msgs.height - title_y,
-                    );
-                    Paragraph::new(self.items[idx].0.clone())
-                        .render(title_area, f.buffer_mut());
+                    let title_area =
+                        Rect::new(msgs.x, title_y, msgs.width, msgs.y + msgs.height - title_y);
+                    Paragraph::new(self.items[idx].0.clone()).render(title_area, f.buffer_mut());
                 }
             }
         }
@@ -559,19 +551,11 @@ impl TranscriptState {
                         "Filter (/ to edit)"
                     })
                     .title_alignment(HorizontalAlignment::Center)
-                    .style(
-                        Style::default()
-                            .fg(theme.player_fg())
-                            .bg(theme.player_bg()),
-                    ),
+                    .style(Style::default().fg(theme.player_fg()).bg(theme.player_bg())),
             )
             .render(areas[0], f.buffer_mut());
         let panel = || {
-            Block::bordered().style(
-                Style::default()
-                    .fg(theme.player_fg())
-                    .bg(theme.player_bg()),
-            )
+            Block::bordered().style(Style::default().fg(theme.player_fg()).bg(theme.player_bg()))
         };
         if !self.list_error.is_empty() {
             Paragraph::new(self.list_error.clone())
@@ -635,11 +619,7 @@ impl TranscriptState {
             format!("Transcript: {} [{}]", self.title, self.lang)
         };
         let panel = || {
-            Block::bordered().style(
-                Style::default()
-                    .fg(theme.player_fg())
-                    .bg(theme.player_bg()),
-            )
+            Block::bordered().style(Style::default().fg(theme.player_fg()).bg(theme.player_bg()))
         };
         // Paginated: only the visible window is joined/rendered, so very
         // long transcripts (tens of thousands of lines) stay cheap.
@@ -661,12 +641,14 @@ impl TranscriptState {
                         if total == 0 { 0 } else { start + 1 }
                     ))
                     .title_alignment(HorizontalAlignment::Center)
-                    .title_bottom("[(Esc) List | (▲▼/Home/End) Scroll | (r) Reload | (s) Summarize]")
+                    .title_bottom(
+                        "[(Esc) List | (▲▼/Home/End) Scroll | (r) Reload | (s) Summarize]",
+                    )
                     .title_alignment(HorizontalAlignment::Center),
             )
             .render(chunks[0], f.buffer_mut());
         let summary_text = if self.summary.is_empty() {
-            "Press 's' to summarize with AI (requires Ollama or llama.cpp).".to_string()
+            "Press 's' to summarize with AI (see `ai.toml`).".to_string()
         } else {
             self.summary.join("\n")
         };
@@ -758,17 +740,13 @@ impl SetupState {
     }
 
     pub fn render(&self, f: &mut Frame<'_>, area: Rect, theme: &Theme) {
-        let shell =
-            Layout::vertical([Constraint::Fill(1), Constraint::Min(3)]).split(area);
-        let columns =
-            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .split(shell[0]);
-        let left =
-            Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .split(columns[0]);
-        let right =
-            Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .split(columns[1]);
+        let shell = Layout::vertical([Constraint::Fill(1), Constraint::Min(3)]).split(area);
+        let columns = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(shell[0]);
+        let left = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(columns[0]);
+        let right = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(columns[1]);
         Self::column(
             "MIDI Input",
             &self.midi_in,
@@ -812,11 +790,7 @@ impl SetupState {
         .block(
             Block::bordered()
                 .title_top("Setup")
-                .style(
-                    Style::default()
-                        .fg(theme.player_fg())
-                        .bg(theme.player_bg()),
-                ),
+                .style(Style::default().fg(theme.player_fg()).bg(theme.player_bg())),
         )
         .render(shell[1], f.buffer_mut());
     }
@@ -907,7 +881,9 @@ impl PlayerView<'_> {
             Media::Empty => {
                 player_block(self.theme)
                     .title_alignment(HorizontalAlignment::Center)
-                    .title_bottom("['q' Quit | 'o' Search | 't' Script | 'e' Setup | 'P' List | 's' Suggest]")
+                    .title_bottom(
+                        "['q' Quit | 'o' Search | 't' Script | 'e' Setup | 'P' List | 's' Suggest]",
+                    )
                     .title_alignment(HorizontalAlignment::Center)
                     .render(area, f.buffer_mut());
                 render_gauge(f, gauge_layout, 0.0, self.theme);
@@ -930,11 +906,7 @@ fn gauge_rect(area: Rect) -> Rect {
 fn render_gauge(f: &mut Frame<'_>, area: Rect, ratio: f64, theme: &Theme) {
     Gauge::default()
         .block(
-            Block::bordered().style(
-                Style::default()
-                    .fg(theme.gauge_fill())
-                    .bg(theme.gauge_bg()),
-            ),
+            Block::bordered().style(Style::default().fg(theme.gauge_fill()).bg(theme.gauge_bg())),
         )
         .ratio(ratio)
         .render(area, f.buffer_mut());
@@ -1101,9 +1073,8 @@ mod tests {
                 notice: "",
             };
             let area = f.area();
-            let chunks =
-                Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)])
-                    .split(area);
+            let chunks = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)])
+                .split(area);
             search.render(f, chunks[1], &Theme::default());
         })
         .unwrap();
@@ -1136,9 +1107,8 @@ mod tests {
                 notice: "YouTube search failed: offline",
             };
             let area = f.area();
-            let chunks =
-                Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)])
-                    .split(area);
+            let chunks = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)])
+                .split(area);
             search.render(f, chunks[1], &Theme::default());
         })
         .unwrap();
@@ -1158,8 +1128,10 @@ mod tests {
             let backend = TestBackend::new(80, 24);
             let mut term = Terminal::new(backend).unwrap();
             term.draw(|f| {
-                let mut setup = SetupState::default();
-                setup.midi_in = vec!["None".to_string()];
+                let setup = SetupState {
+                    midi_in: vec!["None".to_string()],
+                    ..Default::default()
+                };
                 setup.render(f, f.area(), theme);
             })
             .unwrap();
@@ -1206,10 +1178,7 @@ mod tests {
         .unwrap();
         let buf = term.backend().buffer().clone();
         let all = panel_rows(&buf, 0);
-        assert!(
-            all.contains("auto-generated"),
-            "track list missing:\n{all}"
-        );
+        assert!(all.contains("auto-generated"), "track list missing:\n{all}");
     }
 
     #[test]
@@ -1233,7 +1202,10 @@ mod tests {
         let all = panel_rows(&buf, 0);
         // Window around scroll=100 is visible…
         assert!(all.contains("line 100"), "window start missing:\n{all}");
-        assert!(all.contains("[101/50000]"), "position indicator missing:\n{all}");
+        assert!(
+            all.contains("[101/50000]"),
+            "position indicator missing:\n{all}"
+        );
         // …but far-away lines are not rendered.
         assert!(
             !all.contains("line 49999"),
@@ -1243,19 +1215,12 @@ mod tests {
 
     #[test]
     fn stream_panel_renders_for_music_track() {
-        // `TrackItem` is non_exhaustive: build one through JSON, like the
-        // real Music search results that reach `Media::Stream`.
-        let track: rustypipe::model::TrackItem = serde_json::from_value(serde_json::json!({
-            "id": "AnBBinewQcQ",
-            "name": "Strange World",
-            "duration": 194,
-            "cover": [],
-            "artists": [],
-            "track_type": "track",
-            "by_va": false,
-        }))
-        .expect("test track must deserialize");
-        let response = YoutubeResponse::Track(track);
+        let response = YoutubeResponse::Track(crate::media::TrackMeta {
+            id: "AnBBinewQcQ".to_string(),
+            name: "Strange World".to_string(),
+            duration: Some(194),
+            ..Default::default()
+        });
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
         term.draw(|f| {
@@ -1327,31 +1292,17 @@ mod tests {
     fn suggestion_grid_renders_titles_and_thumbs() {
         use ratatui_image::picker::Picker;
 
-        let track: rustypipe::model::TrackItem = serde_json::from_value(serde_json::json!({
-            "id": "track1",
-            "name": "First Song",
-            "duration": 200,
-            "cover": [],
-            "artists": [],
-            "track_type": "track",
-            "by_va": false,
-        }))
-        .expect("test track must deserialize");
-        let video: rustypipe::model::VideoItem = serde_json::from_value(serde_json::json!({
-            "id": "vid2",
-            "name": "Second Video",
-            "duration": null,
-            "thumbnail": [],
-            "channel": null,
-            "publish_date": null,
-            "publish_date_txt": null,
-            "view_count": null,
-            "is_live": false,
-            "is_short": false,
-            "is_upcoming": false,
-            "short_description": null,
-        }))
-        .expect("test video must deserialize");
+        let track = crate::media::TrackMeta {
+            id: "track1".to_string(),
+            name: "First Song".to_string(),
+            duration: Some(200),
+            ..Default::default()
+        };
+        let video = crate::media::VideoMeta {
+            id: "vid2".to_string(),
+            name: "Second Video".to_string(),
+            ..Default::default()
+        };
         let backend = TestBackend::new(120, 40);
         let mut term = Terminal::new(backend).unwrap();
         term.draw(|f| {
@@ -1364,18 +1315,15 @@ mod tests {
                 items: vec![
                     ("First Song".to_string(), YoutubeResponse::Track(track)),
                     ("Second Video".to_string(), YoutubeResponse::Video(video)),
-                    ("Third Song".to_string(), YoutubeResponse::Track(
-                        serde_json::from_value(serde_json::json!({
-                            "id": "track3",
-                            "name": "Third Song",
-                            "duration": 180,
-                            "cover": [],
-                            "artists": [],
-                            "track_type": "track",
-                            "by_va": false,
-                        }))
-                        .unwrap(),
-                    )),
+                    (
+                        "Third Song".to_string(),
+                        YoutubeResponse::Track(crate::media::TrackMeta {
+                            id: "track3".to_string(),
+                            name: "Third Song".to_string(),
+                            duration: Some(180),
+                            ..Default::default()
+                        }),
+                    ),
                 ],
                 selected: 1,
                 ..Default::default()
@@ -1390,7 +1338,10 @@ mod tests {
         .unwrap();
         let buf = term.backend().buffer().clone();
         let all = panel_rows(&buf, 0);
-        assert!(all.contains("Suggestions (Music): Seed"), "header missing:\n{all}");
+        assert!(
+            all.contains("Suggestions (Music): Seed"),
+            "header missing:\n{all}"
+        );
         assert!(all.contains("First Song"), "title 1 missing:\n{all}");
         assert!(all.contains("Second Video"), "title 2 missing:\n{all}");
         // Two uncached cards show the placeholder.

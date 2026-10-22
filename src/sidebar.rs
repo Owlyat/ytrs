@@ -62,9 +62,10 @@ impl Sidebar {
         if self.files.is_empty() {
             return;
         }
-        let i = self.state.selected().map_or(0, |i| {
-            if i == 0 { self.files.len() - 1 } else { i - 1 }
-        });
+        let i =
+            self.state
+                .selected()
+                .map_or(0, |i| if i == 0 { self.files.len() - 1 } else { i - 1 });
         self.state.select(Some(i));
     }
 
@@ -73,15 +74,18 @@ impl Sidebar {
         if self.files.is_empty() {
             return;
         }
-        let i = self.state.selected().map_or(0, |i| {
-            if i + 1 >= self.files.len() { 0 } else { i + 1 }
-        });
+        let i =
+            self.state
+                .selected()
+                .map_or(0, |i| if i + 1 >= self.files.len() { 0 } else { i + 1 });
         self.state.select(Some(i));
     }
 
     /// Get the currently selected file path.
     pub fn selected(&self) -> Option<&Path> {
-        self.state.selected().and_then(|i| self.files.get(i).map(|p| p.as_path()))
+        self.state
+            .selected()
+            .and_then(|i| self.files.get(i).map(|p| p.as_path()))
     }
 
     /// Render the sidebar into the given area.
@@ -117,7 +121,11 @@ impl Sidebar {
                     .title_bottom(footer)
                     .title_alignment(HorizontalAlignment::Center)
                     .borders(Borders::ALL)
-                    .style(Style::default().fg(theme.sidebar_fg()).bg(theme.sidebar_bg())),
+                    .style(
+                        Style::default()
+                            .fg(theme.sidebar_fg())
+                            .bg(theme.sidebar_bg()),
+                    ),
             )
             .highlight_style(
                 Style::default()

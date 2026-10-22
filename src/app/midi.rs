@@ -1,3 +1,165 @@
+use midir::{
+    MidiInput, MidiInputConnection, MidiInputPort, MidiOutput, MidiOutputConnection, MidiOutputPort,
+};
+use tracing::warn;
+
+pub(crate) type MidiConnIn =
+    MidiInputConnection<(std::sync::mpsc::Sender<u8>, std::sync::mpsc::Sender<()>)>;
+
+/// Live MIDI connections + channels. Ports are (re)connected on demand,
+/// either at launch (first port) or from the setup menu.
+pub(crate) struct MidiRuntime {
+    pub(crate) conn_in: Option<MidiConnIn>,
+    pub(crate) conn_out: Option<MidiOutputConnection>,
+    pub(crate) volume_rx: std::sync::mpsc::Receiver<u8>,
+    pub(crate) pause_rx: std::sync::mpsc::Receiver<()>,
+}
+
+impl MidiRuntime {
+    pub(crate) fn new() -> Self {
+        let (_, volume_rx) = std::sync::mpsc::channel();
+        let (_, pause_rx) = std::sync::mpsc::channel();
+        Self {
+            conn_in: None,
+            conn_out: None,
+            volume_rx,
+            pause_rx,
+        }
+    }
+
+    pub(crate) fn connect_input(&mut self, port: Option<MidiInputPort>) {
+        self.conn_in = None;
+        if let Some(port) = port {
+            match MidiInput::new("ytrs-midi-in") {
+                Ok(mut midi_in) => {
+                    midi_in.ignore(midir::Ignore::None);
+                    let (volume_tx, volume_rx) = std::sync::mpsc::channel();
+                    let (pause_tx, pause_rx) = std::sync::mpsc::channel();
+                    self.conn_in = listen_midi_input(midi_in, Some(port), volume_tx, pause_tx);
+                    if self.conn_in.is_some() {
+                        self.volume_rx = volume_rx;
+                        self.pause_rx = pause_rx;
+                    }
+                }
+                Err(e) => warn!(?e, "midi: input init failed"),
+            }
+        }
+    }
+
+    pub(crate) fn connect_output(&mut self, port: Option<MidiOutputPort>) {
+        self.conn_out = None;
+        if let Some(port) = port {
+            match MidiOutput::new("ytrs-midi-out") {
+                Ok(midi_out) => {
+                    self.conn_out = midi_out.connect(&port, "midir-forward").ok();
+                }
+                Err(e) => warn!(?e, "midi: output init failed"),
+            }
+        }
+    }
+}
+
+pub(crate) fn listen_midi_input(
+    midi_in: MidiInput,
+    opt_midi_in_port: Option<MidiInputPort>,
+    midi_volume_tx: std::sync::mpsc::Sender<u8>,
+    midi_pause_tx: std::sync::mpsc::Sender<()>,
+) -> Option<MidiInputConnection<(std::sync::mpsc::Sender<u8>, std::sync::mpsc::Sender<()>)>> {
+    if let Some(in_port) = opt_midi_in_port {
+        midi_in
+            .connect(
+                &in_port,
+                "midir-read-input",
+                move |_, message, midi_tx| {
+                    let midi_event = parse_midi(message);
+                    match midi_event {
+                        MidiEvent::NoteOn {
+                            channel: _,
+                            note,
+                            velocity: _,
+                        } => {
+                            if matches!(note, 93 | 94)
+                                && let Err(e) = midi_tx.1.send(())
+                            {
+                                warn!(error = %e, "MIDI: failed to send pause event");
+                            }
+                        }
+                        MidiEvent::PitchBend { channel: _, value } => {
+                            if let Err(e) = midi_tx.0.send(pitch_bend_to_mpv_vol(value)) {
+                                warn!(error = %e, "MIDI: failed to send volume event");
+                            }
+                        }
+                        _ => {}
+                    }
+                },
+                (midi_volume_tx, midi_pause_tx),
+            )
+            .ok()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn midi_output_names() -> Vec<String> {
+    let mut names = vec!["None".to_string()];
+    if let Ok(midi_out) = MidiOutput::new("ytrs-midi-out") {
+        for (i, port) in midi_out.ports().iter().enumerate() {
+            names.push(format!(
+                "{i}:{}",
+                midi_out.port_name(port).unwrap_or_default()
+            ));
+        }
+    }
+    names
+}
+
+pub(crate) fn midi_input_names() -> Vec<String> {
+    let mut names = vec!["None".to_string()];
+    if let Ok(midi_in) = MidiInput::new("ytrs-midi-in") {
+        for (i, port) in midi_in.ports().iter().enumerate() {
+            names.push(format!(
+                "{i}:{}",
+                midi_in.port_name(port).unwrap_or_default()
+            ));
+        }
+    }
+    names
+}
+
+/// Selection index into the `*_names()` lists: 0 is "None", otherwise ports[idx - 1].
+pub(crate) fn midi_output_port_at(sel: usize) -> Option<MidiOutputPort> {
+    if sel == 0 {
+        return None;
+    }
+    MidiOutput::new("ytrs-midi-out")
+        .ok()?
+        .ports()
+        .get(sel - 1)
+        .cloned()
+}
+
+pub(crate) fn midi_input_port_at(sel: usize) -> Option<MidiInputPort> {
+    if sel == 0 {
+        return None;
+    }
+    MidiInput::new("ytrs-midi-in")
+        .ok()?
+        .ports()
+        .get(sel - 1)
+        .cloned()
+}
+
+pub(crate) fn u32_to_midi(val: u32) -> u8 {
+    ((val * 127) / 130) as u8
+}
+
+pub(crate) fn pitch_bend_to_mpv_vol(bend: i16) -> u8 {
+    let bend = bend.clamp(-8192, 8191);
+    let normalized = bend as i32 + 8192;
+    let vol = ((normalized * 130) + 8191) / 16383;
+    vol as u8
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub enum MidiEvent<'a> {

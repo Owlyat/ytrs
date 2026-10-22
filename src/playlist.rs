@@ -15,7 +15,7 @@ use std::path::Path;
 /// A queued entry: a YouTube stream or a local file path.
 #[derive(Clone)]
 pub enum PlaylistItem {
-    Stream(YoutubeResponse),
+    Stream(Box<YoutubeResponse>),
     File(String),
 }
 
@@ -34,7 +34,7 @@ impl PlaylistItem {
 
     fn label(&self) -> String {
         match self {
-            Self::Stream(res) => match res {
+            Self::Stream(res) => match res.as_ref() {
                 YoutubeResponse::Video(v) => VideoInfo::from(v).to_string(),
                 YoutubeResponse::Track(t) => TrackInfo::from(t).to_string(),
             },
@@ -53,6 +53,10 @@ pub struct Playlist {
     pub open: bool,
     items: Vec<PlaylistItem>,
     selected: usize,
+    /// Index of the entry the player is currently on, if playback started
+    /// from this queue. Kept separate from `selected` so duplicates still
+    /// advance correctly.
+    position: Option<usize>,
 }
 
 impl Playlist {
@@ -78,14 +82,33 @@ impl Playlist {
         self.items.get(self.selected)
     }
 
+    pub fn selected_index(&self) -> usize {
+        self.selected
+    }
+
     /// Entry at `idx`, if any.
     pub fn get(&self, idx: usize) -> Option<&PlaylistItem> {
         self.items.get(idx)
     }
 
-    /// Position of the entry with this id (`PlaylistItem::id`), if queued.
-    pub fn index_of(&self, id: &str) -> Option<usize> {
-        self.items.iter().position(|item| item.id() == id)
+    /// Remember which queue entry is playing.
+    pub fn set_position(&mut self, idx: usize) {
+        if idx < self.items.len() {
+            self.position = Some(idx);
+        }
+    }
+
+    /// Advance from the currently playing queue entry. Returns `None` when
+    /// playback did not start from this queue or the id no longer matches
+    /// (so a direct search play never jumps into the queue).
+    pub fn next_index(&mut self, current_id: &str) -> Option<usize> {
+        let pos = self.position?;
+        if self.items.get(pos)?.id() != current_id {
+            return None;
+        }
+        let next = (pos + 1) % self.items.len();
+        self.position = Some(next);
+        Some(next)
     }
 
     /// Move selection down (clamped).
@@ -105,8 +128,14 @@ impl Playlist {
         if self.items.is_empty() {
             return;
         }
-        self.items.remove(self.selected.min(self.items.len() - 1));
+        let removed = self.selected.min(self.items.len() - 1);
+        self.items.remove(removed);
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
+        match self.position {
+            Some(pos) if pos == removed => self.position = None,
+            Some(pos) if pos > removed => self.position = Some(pos - 1),
+            _ => {}
+        }
     }
 
     /// Move the selected entry by `delta` (-1 up, +1 down), following it.
@@ -119,6 +148,11 @@ impl Playlist {
         let to = (from + delta).clamp(0, len - 1) as usize;
         self.items.swap(from as usize, to);
         self.selected = to;
+        match self.position {
+            Some(pos) if pos == from as usize => self.position = Some(to),
+            Some(pos) if pos == to => self.position = Some(from as usize),
+            _ => {}
+        }
     }
 
     fn label(item: &PlaylistItem) -> String {

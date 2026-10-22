@@ -1,7 +1,5 @@
 use std::path::PathBuf;
 
-use clap::Parser;
-
 #[derive(clap::Parser, Clone, Debug)]
 #[command(name = "ytrs")]
 #[command(about = "A CLI for initializing the YTRS TUI with arguments")]
@@ -13,12 +11,6 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Option<AppActionCli>,
 }
-impl Default for Cli {
-    fn default() -> Self {
-        Cli::parse()
-    }
-}
-
 #[derive(clap::Subcommand, Clone, Debug)]
 pub enum AppActionCli {
     /// Download directly from the url or query from the TUI
@@ -66,7 +58,13 @@ pub enum AppActionCli {
         query: Option<String>,
         #[clap(short, long)]
         url: Option<String>,
-        #[clap(short, long, help = "Requires Ollama or llama.cpp")]
+        #[clap(
+            short,
+            long,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            help = "Requires Ollama or an OpenAI-compatible AI server (e.g. llama.cpp)"
+        )]
         summarize: Option<bool>,
     },
     /// Update Yt-dlp

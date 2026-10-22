@@ -31,7 +31,15 @@ ytrs player -m
 ```
 
 
-You might also want [Ollama](https://ollama.com/) for Summarizing Transcripts.
+Transcript summaries work with [Ollama](https://ollama.com/) or any OpenAI-compatible AI server (llama.cpp, LM Studio, vLLM, ...). Configure it in `~/.config/ytrs/ai.toml`:
+```toml
+provider = "openai"                  # or "ollama"
+base_url = "http://localhost:8080/v1"
+model = "your-model"
+# api_key = ""
+# timeout_secs = 300
+```
+For Ollama, `provider = "ollama"` and the default `base_url = "http://localhost:11434"` are used when omitted. Environment variables `YTRS_AI_PROVIDER`, `YTRS_AI_BASE_URL`, `YTRS_AI_MODEL`, `YTRS_AI_API_KEY`, and `YTRS_AI_TIMEOUT` override the file.
 
 ### Installation
 To run the app you can clone the repo and:

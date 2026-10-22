@@ -1,5 +1,4 @@
 use std::io::{self, Write};
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 use tracing::{debug, info};
@@ -18,10 +17,13 @@ use crate::cli;
 pub fn init_tracing() -> WorkerGuard {
     let (dir, filename) = log_location();
     // Ensure the directory exists (a no-op for `.`).
-    let _ = std::fs::create_dir_all(&dir);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("Could not create log directory: {e}");
+    }
     let file_appender = tracing_appender::rolling::never(dir, filename);
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
-    fmt().with_max_level(tracing::Level::DEBUG)
+    fmt()
+        .with_max_level(tracing::Level::DEBUG)
         .with_writer(non_blocking)
         .with_ansi(false)
         .with_target(true)
@@ -119,9 +121,20 @@ fn log_location() -> (std::path::PathBuf, &'static str) {
 pub fn build_app_from_cli(args: &cli::Cli) -> Option<YoutubeRs> {
     let cloned = args.clone();
     match &args.command {
-        Some(cli::AppActionCli::Download { query, url, format, codec }) => {
+        Some(cli::AppActionCli::Download {
+            query,
+            url,
+            format,
+            codec,
+        }) => {
             debug!(?query, ?url, ?format, ?codec, "building download action");
-            Some(build_download(query, url, format.unwrap_or_default(), codec, cloned))
+            Some(build_download(
+                query,
+                url,
+                format.unwrap_or_default(),
+                codec,
+                cloned,
+            ))
         }
         Some(cli::AppActionCli::Player {
             file,
@@ -134,7 +147,16 @@ pub fn build_app_from_cli(args: &cli::Cli) -> Option<YoutubeRs> {
             no_art,
             img_protocol,
         }) => {
-            debug!(?file, ?url, ?api, midi, embed, vo, ?audio_device, "building player action");
+            debug!(
+                ?file,
+                ?url,
+                ?api,
+                midi,
+                embed,
+                vo,
+                ?audio_device,
+                "building player action"
+            );
             Some(build_player(
                 file,
                 url,
@@ -156,33 +178,12 @@ pub fn build_app_from_cli(args: &cli::Cli) -> Option<YoutubeRs> {
             debug!(?query, ?summarize, ?url, "building transcript action");
             Some(build_transcript(query, summarize, url, cloned))
         }
-        Some(cli::AppActionCli::Update) => {
-            info!("yt-dlp update requested");
-            update_yt_dlp(cloned)
-        }
-        None => None,
+        // `main` handles the update command and exits before this point.
+        Some(cli::AppActionCli::Update) | None => None,
     }
 }
 
-pub(crate) fn update_yt_dlp(args: cli::Cli) -> Option<YoutubeRs> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    tokio::spawn(async move {
-        YoutubeRs::update_yt_dlp(&args).await.unwrap();
-        let _ = tx.send(());
-    });
-    println!("Updating yt-dlp");
-    while rx.try_recv().is_err() {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    println!("Finished");
-
-    None
-}
-
-fn download_format(
-    format: cli::DownloadFormat,
-    codec: &Option<String>,
-) -> Result<Format> {
+fn download_format(format: cli::DownloadFormat, codec: &Option<String>) -> Result<Format> {
     match format {
         cli::DownloadFormat::Audio => {
             let codec = codec.clone().unwrap_or_else(|| "mp3".to_string());

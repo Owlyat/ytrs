@@ -14,13 +14,13 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::{process, time};
 use tokio_util::sync::CancellationToken;
-use tracing::{info, debug, warn, error, trace};
+use tracing::{debug, error, info, trace, warn};
 
 fn unix_timestamp() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
 }
 
 #[cfg(target_os = "windows")]
@@ -144,28 +144,43 @@ impl MpvIpc {
                         break;
                     }
                 };
-                let Ok(Some(str)) = res else {
-                    warn!("mpv: IPC connection lost (no more lines)");
-                    shutdown_ref.cancel();
-                    // TODO: this should also abort tasks etc
-
-                    // Send faked shutdown event to any listeners
-                    if let Some(list) = event_handlers_ref.lock().await.get("shutdown") {
-                        for handler in list {
-                            handler.send(json!({"event": "shutdown"})).await.unwrap();
+                let line = match res {
+                    Ok(Some(line)) => line,
+                    Ok(None) => {
+                        warn!("mpv: IPC connection lost (no more lines)");
+                        shutdown_ref.cancel();
+                        if let Some(list) = event_handlers_ref.lock().await.get("shutdown") {
+                            for handler in list {
+                                if handler.send(json!({"event": "shutdown"})).await.is_err() {
+                                    debug!("mpv: shutdown listener dropped");
+                                }
+                            }
                         }
+                        break;
                     }
-                    break; // stop main loop
+                    Err(e) => {
+                        warn!(?e, "mpv: IPC read error");
+                        shutdown_ref.cancel();
+                        break;
+                    }
                 };
 
-                let json = serde_json::from_str::<serde_json::Value>(str.as_str()).unwrap();
+                let json = match serde_json::from_str::<serde_json::Value>(&line) {
+                    Ok(json) => json,
+                    Err(e) => {
+                        warn!(?e, "mpv: invalid JSON from IPC");
+                        continue;
+                    }
+                };
                 if let Ok(mpv_resp) = MpvResponse::deserialize(&json) {
                     if let Some(tx) = requests_ref.lock().await.remove(&mpv_resp.request_id) {
-                        if mpv_resp.error == "success" {
-                            tx.send(Ok(mpv_resp.data.unwrap_or(serde_json::Value::Null)))
-                                .unwrap();
+                        let reply = if mpv_resp.error == "success" {
+                            Ok(mpv_resp.data.unwrap_or(serde_json::Value::Null))
                         } else {
-                            tx.send(Err(anyhow!(mpv_resp.error))).unwrap();
+                            Err(anyhow!(mpv_resp.error))
+                        };
+                        if tx.send(reply).is_err() {
+                            debug!("mpv: request listener dropped");
                         }
                     }
                 } else if let Some(event) = json
@@ -176,26 +191,25 @@ impl MpvIpc {
                     trace!(event, "mpv: received event");
                     if let Some(list) = event_handlers_ref.lock().await.get(event) {
                         for handler in list {
-                            handler.send(json.clone()).await.unwrap();
+                            if handler.send(json.clone()).await.is_err() {
+                                debug!(event, "mpv: event listener dropped");
+                            }
                         }
                     }
-                    if event == "property-change" {
-                        let id = json
-                            .as_object()
-                            .unwrap()
-                            .get("id")
-                            .unwrap()
-                            .as_u64()
-                            .unwrap() as usize;
-                        if let Some(tx) = observers_ref.lock().await.get(&id) {
-                            let data = json.as_object().unwrap().get("data").map(|d| d.to_owned());
-                            tx.send(data).await.unwrap();
+                    if event == "property-change"
+                        && let Some(obj) = json.as_object()
+                        && let Some(id) = obj.get("id").and_then(|v| v.as_u64())
+                    {
+                        let observer = observers_ref.lock().await.get(&(id as usize)).cloned();
+                        if let Some(tx) = observer
+                            && tx.send(obj.get("data").cloned()).await.is_err()
+                        {
+                            debug!(id, "mpv: property observer dropped");
                         }
                     }
                     if event == "shutdown" {
                         shutdown_ref.cancel();
-                        // TODO: this should also abort tasks etc
-                        break; // stop main loop
+                        break;
                     }
                 }
             }
@@ -241,7 +255,14 @@ impl MpvIpc {
         // file is the only witness of the mpv side. Overwritten per spawn.
         let mpv_log = std::env::temp_dir().join("ytrs-mpv.log");
         args.push("--log-file=".to_owned() + &mpv_log.to_string_lossy());
-        debug!(?mpv_path, ?ipc_path, ?args, ?mpv_log, audio_only, "mpv: spawning process");
+        debug!(
+            ?mpv_path,
+            ?ipc_path,
+            ?args,
+            ?mpv_log,
+            audio_only,
+            "mpv: spawning process"
+        );
         let stdout_mode = || {
             if opt.inherit_stdout {
                 Stdio::inherit()
@@ -256,8 +277,8 @@ impl MpvIpc {
             .stderr(stdout_mode())
             .spawn()
             .context("Failed to spawn mpv process")?;
-        let child_pid = child.id().unwrap();
-        debug!(child_pid, "mpv: process spawned");
+        let child_pid = child.id();
+        debug!(?child_pid, "mpv: process spawned");
 
         // Connect
         let mut sself = Self::connect(&ipc_path).await?;
@@ -266,8 +287,12 @@ impl MpvIpc {
         // Sanity check
         debug!("mpv: running sanity check (get pid)");
         let ipc_pid = sself.get_prop::<u32>("pid").await?;
-        let _ = ipc_pid != child_pid;
-        debug!(ipc_pid, child_pid, "mpv: sanity check done");
+        if let Some(child_pid) = child_pid
+            && ipc_pid != child_pid
+        {
+            warn!(ipc_pid, child_pid, "mpv: IPC pid mismatch");
+        }
+        debug!(ipc_pid, ?child_pid, "mpv: sanity check done");
 
         Ok(sself)
     }
@@ -293,7 +318,7 @@ impl MpvIpc {
             request_id: self.request_id,
             command: cmd.clone(),
         })
-        .unwrap();
+        .context("failed to serialize mpv command")?;
         trace!(req_id = self.request_id, ?cmd, "send_command: sending");
         self.writer.write_all((str + "\n").as_bytes()).await?;
         tokio::select! {
@@ -326,10 +351,19 @@ impl MpvIpc {
         let quit_fut = self
             .writer
             .write_all(("{\"command\":[\"quit\"]}\n").as_bytes());
-        _ = tokio::time::timeout(Duration::from_secs(2), quit_fut).await;
-        _ = self.writer.shutdown().await;
-        if let Some(child) = &mut self.child {
-            _ = child.kill();
+        if tokio::time::timeout(Duration::from_secs(2), quit_fut)
+            .await
+            .is_err()
+        {
+            warn!("mpv: quit command timed out");
+        }
+        if let Err(e) = self.writer.shutdown().await {
+            debug!(?e, "mpv: IPC shutdown failed");
+        }
+        if let Some(child) = &mut self.child
+            && let Err(e) = child.kill().await
+        {
+            debug!(?e, "mpv: process kill failed (probably already exited)");
         }
         self.shutdown.cancel();
         info!("mpv: quit complete");
@@ -338,7 +372,9 @@ impl MpvIpc {
     /// Disconnect from the IPC socket.
     pub async fn disconnect(&mut self) {
         self.abort_tasks();
-        _ = self.writer.shutdown().await;
+        if let Err(e) = self.writer.shutdown().await {
+            debug!(?e, "mpv: IPC shutdown failed");
+        }
         self.shutdown.cancel();
     }
 
@@ -361,7 +397,7 @@ impl MpvIpc {
         &mut self,
         name: impl AsRef<str> + 'static + Send + Sync + Serialize + Display,
         default: T,
-    ) -> watch::Receiver<T> {
+    ) -> anyhow::Result<watch::Receiver<T>> {
         debug!(name = %name, "observe_prop: creating observer");
         // Create observer
         self.request_id += 1;
@@ -369,8 +405,7 @@ impl MpvIpc {
         let (json_tx, mut json_rx) = mpsc::channel::<MpvDataOption>(10);
         self.observers.lock().await.insert(id, json_tx);
         self.send_command(json!(["observe_property", id, name]))
-            .await
-            .unwrap();
+            .await?;
 
         // Create converter
         let init_val = self
@@ -381,18 +416,23 @@ impl MpvIpc {
         let (t_tx, t_rx) = watch::channel::<T>(init_val);
         self.tasks.push(tokio::spawn(async move {
             loop {
-                if let Some(json) = json_rx.recv().await.unwrap() {
-                    if let Ok(val) = T::deserialize(&json) {
-                        _ = t_tx.send(val);
-                    } else {
-                        _ = t_tx.send(default.clone());
+                match json_rx.recv().await {
+                    Some(Some(json)) => {
+                        let val = T::deserialize(&json).unwrap_or_else(|_| default.clone());
+                        if t_tx.send(val).is_err() {
+                            break;
+                        }
                     }
-                } else {
-                    _ = t_tx.send(default.clone());
+                    Some(None) => {
+                        if t_tx.send(default.clone()).is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
                 }
             }
         }));
-        t_rx
+        Ok(t_rx)
     }
 }
 

@@ -17,6 +17,7 @@
 use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use tracing::warn;
 
 fn default_preset() -> String {
     "default".to_string()
@@ -294,21 +295,18 @@ impl Theme {
                         let mut theme = if Self::preset_names().contains(&file.preset.as_str()) {
                             Self::preset(&file.preset)
                         } else {
-                            eprintln!(
-                                "Unknown theme preset '{}', using default.",
-                                file.preset
-                            );
+                            warn!(preset = %file.preset, "unknown theme preset, using default");
                             Self::preset("default")
                         };
                         Self::overlay(&mut theme, file);
                         return theme;
                     }
                     Err(e) => {
-                        eprintln!("Failed to parse theme.toml: {e}. Using defaults.");
+                        warn!(?e, "failed to parse theme.toml, using defaults");
                     }
                 },
                 Err(e) => {
-                    eprintln!("Failed to read theme.toml: {e}. Using defaults.");
+                    warn!(?e, "failed to read theme.toml, using defaults");
                 }
             }
         }
@@ -319,11 +317,18 @@ impl Theme {
 
     pub fn save(&self) {
         let path = config_dir();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Some(parent) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            warn!(?e, "could not create theme directory");
         }
-        if let Ok(contents) = toml::to_string_pretty(self) {
-            let _ = std::fs::write(path, contents);
+        match toml::to_string_pretty(self) {
+            Ok(contents) => {
+                if let Err(e) = std::fs::write(&path, contents) {
+                    warn!(?e, "could not write theme.toml");
+                }
+            }
+            Err(e) => warn!(?e, "could not serialize theme"),
         }
     }
 
@@ -462,10 +467,7 @@ mod tests {
         assert!(names.contains(&"groovebox"));
         assert!(names.contains(&"tokyonight"));
         assert_eq!(Theme::next_preset_name("default"), names[1]);
-        assert_eq!(
-            Theme::next_preset_name(names[names.len() - 1]),
-            names[0]
-        );
+        assert_eq!(Theme::next_preset_name(names[names.len() - 1]), names[0]);
         assert_eq!(Theme::next_preset_name("unknown"), names[1]);
     }
 

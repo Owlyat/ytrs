@@ -1,12 +1,19 @@
+mod ai;
 mod app;
 mod bootstrap;
 mod cli;
 mod config;
+mod download;
+mod media;
 mod mpv;
+mod player;
 mod playlist;
+mod search;
 mod sidebar;
+mod transcript;
 mod ui;
 mod utility;
+mod youtube;
 
 use anyhow::Result;
 use clap::Parser;
@@ -18,6 +25,11 @@ async fn main() -> Result<()> {
     info!("ytrs starting");
     let args = cli::Cli::parse();
     debug!(?args, "parsed CLI args");
+    if matches!(args.command, Some(cli::AppActionCli::Update)) {
+        info!("updating yt-dlp");
+        download::update_yt_dlp(&args).await?;
+        return Ok(());
+    }
     if let Some(mut app) = bootstrap::build_app_from_cli(&args) {
         info!("running from CLI subcommand");
         app.run().await?;
