@@ -1,7 +1,96 @@
 use midir::{
     MidiInput, MidiInputConnection, MidiInputPort, MidiOutput, MidiOutputConnection, MidiOutputPort,
 };
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use tracing::warn;
+
+/// Persisted MIDI port selections (`~/.config/ytrs/midi.toml`).
+/// Ports are stored by name (without the index prefix) so selections
+/// survive device reordering between launches.
+/// - `""` (default): no choice yet, auto-connect to the first port at launch.
+/// - `"None"`: explicitly disconnected.
+/// - any other string: the port name to connect to.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub(crate) struct MidiConfig {
+    #[serde(default)]
+    pub(crate) input: String,
+    #[serde(default)]
+    pub(crate) output: String,
+}
+
+fn config_path() -> PathBuf {
+    crate::config::ytrs_config_dir().join("midi.toml")
+}
+
+impl MidiConfig {
+    /// Load saved port names, or defaults (both unconfigured) if missing/invalid.
+    pub(crate) fn load() -> Self {
+        let path = config_path();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match toml::from_str::<Self>(&text) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    warn!(?e, "failed to parse midi.toml, using defaults");
+                    Self::default()
+                }
+            },
+            Err(_) => Self::default(),
+        }
+    }
+
+    /// Persist port selections to `~/.config/ytrs/midi.toml`.
+    pub(crate) fn save(&self) {
+        let path = config_path();
+        if let Some(parent) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            warn!(?e, "could not create MIDI config directory");
+            return;
+        }
+        match toml::to_string_pretty(self) {
+            Ok(text) => {
+                if let Err(e) = std::fs::write(&path, text) {
+                    warn!(?e, "could not write midi.toml");
+                }
+            }
+            Err(e) => warn!(?e, "could not serialize midi.toml"),
+        }
+    }
+}
+
+/// Name of the port at a selection index (0 is "None"). Names match the
+/// entries in `midi_input_names()` / `midi_output_names()` without the
+/// `"i:"` prefix used for display.
+pub(crate) fn port_name_at(names: &[String], sel: usize) -> String {
+    names.get(sel).map_or_else(
+        || "None".to_string(),
+        |name| {
+            if name == "None" {
+                "None".to_string()
+            } else {
+                name.split_once(':')
+                    .map(|(_, n)| n.to_string())
+                    .unwrap_or_else(|| name.clone())
+            }
+        },
+    )
+}
+
+/// Selection index for a saved port name, falling back to `default` when
+/// the port is no longer present. Empty string means "no choice yet".
+pub(crate) fn port_index_for(names: &[String], saved: &str, default: usize) -> usize {
+    if saved.is_empty() {
+        return default;
+    }
+    if saved == "None" {
+        return names.iter().position(|n| n == "None").unwrap_or(0);
+    }
+    names
+        .iter()
+        .position(|n| n.split_once(':').is_some_and(|(_, port)| port == saved))
+        .unwrap_or(default)
+}
 
 pub(crate) type MidiConnIn =
     MidiInputConnection<(std::sync::mpsc::Sender<u8>, std::sync::mpsc::Sender<()>)>;
@@ -318,5 +407,46 @@ pub fn parse_midi<'a>(message: &'a [u8]) -> MidiEvent<'a> {
         }
 
         _ => MidiEvent::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_toml_roundtrip() {
+        let cfg = MidiConfig {
+            input: "Launchpad Mini".to_string(),
+            output: "None".to_string(),
+        };
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: MidiConfig = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.input, "Launchpad Mini");
+        assert_eq!(parsed.output, "None");
+
+        // Missing fields default to "" (never configured).
+        let empty: MidiConfig = toml::from_str("").unwrap();
+        assert_eq!(empty.input, "");
+        assert_eq!(empty.output, "");
+    }
+
+    #[test]
+    fn port_name_and_index_roundtrip() {
+        let names = vec![
+            "None".to_string(),
+            "0:Launchpad Mini".to_string(),
+            "1:Interface 1".to_string(),
+        ];
+        assert_eq!(port_name_at(&names, 0), "None");
+        assert_eq!(port_name_at(&names, 1), "Launchpad Mini");
+        assert_eq!(port_name_at(&names, 9), "None");
+
+        assert_eq!(port_index_for(&names, "", 0), 0); // no choice yet
+        assert_eq!(port_index_for(&names, "None", 0), 0);
+        assert_eq!(port_index_for(&names, "Launchpad Mini", 0), 1);
+        assert_eq!(port_index_for(&names, "Interface 1", 0), 2);
+        // Renamed/absent port falls back to the provided default.
+        assert_eq!(port_index_for(&names, "Missing Device", 2), 2);
     }
 }

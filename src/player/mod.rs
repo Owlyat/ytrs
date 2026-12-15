@@ -1,5 +1,8 @@
 use crate::ai_playlist::AiPlaylistTask;
-use crate::app::midi::MidiRuntime;
+use crate::app::midi::{
+    MidiConfig, MidiRuntime, midi_input_names, midi_input_port_at, midi_output_names,
+    midi_output_port_at, port_index_for,
+};
 use crate::app::{AppAction, LaunchOptions, YoutubeAPI, YoutubeResponse};
 use crate::cli::{Cli, ImgProtocol};
 use crate::config::Theme;
@@ -229,20 +232,37 @@ impl Player {
             ratatui::restore();
             return;
         }
-        // MIDI runtime: first ports auto-selected, reconfigurable in the setup menu.
+        // MIDI runtime: restore saved ports by name, falling back to the
+        // first available port when nothing was saved. Reconfigurable at
+        // runtime in the setup menu (`e`), where selections are persisted.
         debug!("run_tui: initializing MIDI runtime");
         let mut midi = MidiRuntime::new();
         if launch.midi {
-            midi.connect_input(
+            let saved = MidiConfig::load();
+            let in_names = midi_input_names();
+            let out_names = midi_output_names();
+            let in_sel = port_index_for(&in_names, &saved.input, 0);
+            let out_sel = port_index_for(&out_names, &saved.output, 0);
+            debug!(?saved, in_sel, out_sel, "run_tui: restored MIDI port config");
+            // Empty = never configured: keep the original auto-connect.
+            let in_port = if saved.input.is_empty() {
                 MidiInput::new("ytrs-midi-in")
                     .ok()
-                    .and_then(|m| m.ports().first().cloned()),
-            );
-            midi.connect_output(
+                    .and_then(|m| m.ports().first().cloned())
+            } else {
+                midi_input_port_at(in_sel)
+            };
+            let out_port = if saved.output.is_empty() {
                 MidiOutput::new("ytrs-midi-out")
                     .ok()
-                    .and_then(|m| m.ports().first().cloned()),
-            );
+                    .and_then(|m| m.ports().first().cloned())
+            } else {
+                midi_output_port_at(out_sel)
+            };
+            midi.connect_input(in_port);
+            midi.connect_output(out_port);
+            // The setup menu preselects saved ports via `refresh_setup`;
+            // with no saved choice it keeps its default selection.
         }
         // App Setup
         debug!("run_tui: entering TUI main loop");

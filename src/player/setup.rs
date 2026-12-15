@@ -1,5 +1,6 @@
 use crate::app::midi::{
-    MidiRuntime, midi_input_names, midi_input_port_at, midi_output_names, midi_output_port_at,
+    MidiConfig, MidiRuntime, midi_input_names, midi_input_port_at, midi_output_names,
+    midi_output_port_at, port_index_for, port_name_at,
 };
 use crate::config::Theme;
 use crate::mpv::MpvIpc;
@@ -61,9 +62,12 @@ impl Player {
             KeyCode::Enter => match setup.focus {
                 ui::SetupFocus::MidiIn => {
                     midi.connect_input(midi_input_port_at(setup.midi_in_sel));
+                    let mut cfg = MidiConfig::load();
+                    cfg.input = port_name_at(&setup.midi_in, setup.midi_in_sel);
+                    cfg.save();
                     setup.notice = if midi.conn_in.is_some() {
                         format!(
-                            "MIDI input: {}",
+                            "MIDI input: {} (saved)",
                             setup
                                 .midi_in
                                 .get(setup.midi_in_sel)
@@ -71,14 +75,17 @@ impl Player {
                                 .unwrap_or_default()
                         )
                     } else {
-                        "MIDI input disconnected".to_string()
+                        "MIDI input disconnected (saved)".to_string()
                     };
                 }
                 ui::SetupFocus::MidiOut => {
                     midi.connect_output(midi_output_port_at(setup.midi_out_sel));
+                    let mut cfg = MidiConfig::load();
+                    cfg.output = port_name_at(&setup.midi_out, setup.midi_out_sel);
+                    cfg.save();
                     setup.notice = if midi.conn_out.is_some() {
                         format!(
-                            "MIDI output: {}",
+                            "MIDI output: {} (saved)",
                             setup
                                 .midi_out
                                 .get(setup.midi_out_sel)
@@ -86,7 +93,7 @@ impl Player {
                                 .unwrap_or_default()
                         )
                     } else {
-                        "MIDI output disconnected".to_string()
+                        "MIDI output disconnected (saved)".to_string()
                     };
                 }
                 ui::SetupFocus::Audio => {
@@ -125,10 +132,29 @@ impl Player {
     ) {
         setup.midi_in = midi_input_names();
         setup.midi_out = midi_output_names();
-        setup.midi_in_sel = setup.midi_in_sel.min(setup.midi_in.len().saturating_sub(1));
-        setup.midi_out_sel = setup
-            .midi_out_sel
-            .min(setup.midi_out.len().saturating_sub(1));
+        let saved = MidiConfig::load();
+        // An empty saved name means "no choice yet": keep the current
+        // selection (0 = None) rather than jumping to a saved port.
+        let in_default = if saved.input.is_empty() {
+            setup.midi_in_sel
+        } else {
+            0
+        };
+        let out_default = if saved.output.is_empty() {
+            setup.midi_out_sel
+        } else {
+            0
+        };
+        setup.midi_in_sel = port_index_for(
+            &setup.midi_in,
+            &saved.input,
+            in_default.min(setup.midi_in.len().saturating_sub(1)),
+        );
+        setup.midi_out_sel = port_index_for(
+            &setup.midi_out,
+            &saved.output,
+            out_default.min(setup.midi_out.len().saturating_sub(1)),
+        );
         setup.play_modes = vec!["Audio only".to_string(), "Video".to_string()];
         setup.play_sel = if audio_only { 0 } else { 1 };
         match mpv.get_prop::<Vec<AudioDevice>>("audio-device-list").await {
