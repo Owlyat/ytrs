@@ -471,3 +471,67 @@ fn suggestion_loading_spinner_shows() {
     let all = panel_rows(&buf, 0);
     assert!(all.contains("Loading"), "loading status missing:\n{all}");
 }
+
+#[test]
+fn transcript_tabs_scroll_independently() {
+    let mut state = TranscriptState {
+        lines: (0..50).map(|i| format!("line {i}")).collect(),
+        summary: (0..20).map(|i| format!("point {i}")).collect(),
+        ..Default::default()
+    };
+    assert_eq!(state.tab, TranscriptTab::Script);
+
+    // j/k scrolls the script tab only.
+    state.scroll_active(1);
+    assert_eq!(state.scroll, 1);
+    assert_eq!(state.summary_scroll, 0);
+    state.scroll_active(-1);
+    assert_eq!(state.scroll, 0);
+    // Clamped at the top.
+    state.scroll_active(-1);
+    assert_eq!(state.scroll, 0);
+    // End/Home apply to the active tab.
+    state.scroll_active_to(true);
+    assert_eq!(state.scroll, 49);
+
+    state.next_tab();
+    assert_eq!(state.tab, TranscriptTab::Summary);
+    state.scroll_active(1);
+    assert_eq!(state.summary_scroll, 1);
+    assert_eq!(state.scroll, 49); // script scroll untouched
+    state.scroll_active_to(false);
+    assert_eq!(state.summary_scroll, 0);
+    state.next_tab();
+    assert_eq!(state.tab, TranscriptTab::Script);
+}
+
+#[test]
+fn transcript_summary_tab_renders_scrollable_window() {
+    let backend = TestBackend::new(80, 20);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| {
+        let theme = Theme::default();
+        let state = TranscriptState {
+            open: true,
+            picking: false,
+            title: "Talk".to_string(),
+            tab: TranscriptTab::Summary,
+            summary: (0..100).map(|i| format!("bullet {i}")).collect(),
+            summary_scroll: 40,
+            ..Default::default()
+        };
+        state.render(f, f.area(), &theme);
+    })
+    .unwrap();
+    let buf = term.backend().buffer().clone();
+    let all = panel_rows(&buf, 0);
+    assert!(
+        all.contains("AI Summary [41/100]"),
+        "summary position missing:\n{all}"
+    );
+    assert!(all.contains("bullet 40"), "summary window missing:\n{all}");
+    assert!(
+        all.contains("(Tab) Script"),
+        "tab switch hint missing:\n{all}"
+    );
+}

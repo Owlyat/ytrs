@@ -283,6 +283,7 @@ impl Player {
         let mut sugg_append = false;
         let mut thumb_task: Option<ThumbTask> = None;
         let mut transcript = ui::TranscriptState::default();
+        let mut summary_task: Option<crate::transcript::SummaryTask> = None;
         let mut setup = ui::SetupState::default();
         let mut playlist = Playlist::default();
         let mut playlist_ai = ui::PlaylistAiState::default();
@@ -488,6 +489,31 @@ impl Player {
                 }
             }
 
+            // Background AI summary finished: show it in the dedicated tab.
+            if summary_task
+                .as_ref()
+                .is_some_and(|task| task.is_finished())
+                && let Some(task) = summary_task.take()
+            {
+                transcript.summarizing = false;
+                match task.await {
+                    Ok(Ok((model, text))) => {
+                        let mut out = vec![format!("Model: {model}")];
+                        out.extend(text.lines().map(str::to_string));
+                        transcript.summary = out;
+                    }
+                    Ok(Err(e)) => {
+                        transcript.summary = vec![format!("Summarize failed: {e}")];
+                    }
+                    Err(e) => {
+                        debug!(?e, "run_tui: summary task cancelled");
+                        transcript.summary = vec!["Summarize cancelled".to_string()];
+                    }
+                }
+                transcript.summary_scroll = 0;
+                debug!(lines = transcript.summary.len(), "run_tui: summary done");
+            }
+
             if let Err(e) = term.draw(|f| {
                 let mut ctx = ui::DrawCtx {
                     playback: ui::Playback {
@@ -601,6 +627,7 @@ impl Player {
                             &mut transcript,
                             response,
                             &self.args,
+                            &mut summary_task,
                             &event,
                         )
                         .await;
@@ -713,6 +740,9 @@ impl Player {
                                 if let Some(task) = ai_playlist_task.take() {
                                     task.abort();
                                 }
+                                if let Some(task) = summary_task.take() {
+                                    task.abort();
+                                }
                                 break;
                             }
                             ControlFlow::Continue(()) => {}
@@ -722,6 +752,9 @@ impl Player {
             }
         }
         if let Some(task) = ai_playlist_task.take() {
+            task.abort();
+        }
+        if let Some(task) = summary_task.take() {
             task.abort();
         }
         mpv.quit().await;

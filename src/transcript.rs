@@ -14,6 +14,9 @@ use std::time::Duration;
 use tracing::{debug, info, warn};
 use yt_dlp::model::caption::Subtitle;
 
+/// Background AI summary task: (model, text) or an error string.
+pub(crate) type SummaryTask = tokio::task::JoinHandle<Result<(String, String), String>>;
+
 pub(crate) async fn download_transcript(
     video_id: &str,
     args: &Cli,
@@ -227,6 +230,17 @@ pub(crate) async fn summarize_lines(lines: &[String]) -> Result<(String, String)
     .await
 }
 
+/// Spawn `summarize_lines` in the background so the TUI stays responsive
+/// while the AI provider generates a summary. The error is turned into a
+/// string for easy display in the summary view.
+pub(crate) fn spawn_summarize(lines: Vec<String>) -> SummaryTask {
+    tokio::spawn(async move {
+        summarize_lines(&lines)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    })
+}
+
 /// Open a local subtitle file in the transcript reading view.
 pub(crate) fn open_transcript_file(transcript: &mut ui::TranscriptState, path: &Path) {
     let name = path
@@ -255,6 +269,9 @@ pub(crate) fn open_transcript_file(transcript: &mut ui::TranscriptState, path: &
     transcript.lang = transcript_lang_from_name(path);
     transcript.scroll = 0;
     transcript.summary.clear();
+    transcript.summary_scroll = 0;
+    transcript.summarizing = false;
+    transcript.tab = ui::TranscriptTab::Script;
     transcript.selected = None;
     transcript.lines = if lines.is_empty() {
         vec!["Empty or unreadable transcript file".to_string()]

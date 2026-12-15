@@ -368,6 +368,9 @@ impl Player {
             transcript.sel = 0;
             transcript.lines.clear();
             transcript.summary.clear();
+            transcript.summary_scroll = 0;
+            transcript.summarizing = false;
+            transcript.tab = ui::TranscriptTab::Script;
             transcript.selected = None;
             transcript.list_error.clear();
             match crate::transcript::list_transcript_tracks(&video_id, &self.args).await {
@@ -766,12 +769,15 @@ impl Player {
     }
 
     /// Handle key events when the transcript menu is open.
-    /// Picking level: choose a track (`/` filters). Reading level: scroll,
-    /// reload and summarize. `Esc` goes back a level.
+    /// Picking level: choose a track (`/` filters). Reading level: switch
+    /// between the Script and AI Summary tabs with `Tab`, scroll the active
+    /// tab with `j/k`, reload with `r`, and start a summary with `s`.
+    /// `Esc` goes back a level.
     pub(super) async fn handle_transcript_event(
         transcript: &mut ui::TranscriptState,
         response: &Option<YoutubeResponse>,
         args: &Cli,
+        summary_task: &mut Option<crate::transcript::SummaryTask>,
         event: &ratatui::crossterm::event::Event,
     ) {
         let Some(key) = event.as_key_press_event() else {
@@ -785,19 +791,11 @@ impl Player {
             KeyCode::Esc => {
                 transcript.picking = true;
             }
-            KeyCode::Up | KeyCode::Char('k') => {
-                transcript.scroll = transcript.scroll.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                let max = transcript.lines.len().saturating_sub(1);
-                transcript.scroll = (transcript.scroll + 1).min(max);
-            }
-            KeyCode::Home => {
-                transcript.scroll = 0;
-            }
-            KeyCode::End => {
-                transcript.scroll = transcript.lines.len().saturating_sub(1);
-            }
+            KeyCode::Tab => transcript.next_tab(),
+            KeyCode::Up | KeyCode::Char('k') => transcript.scroll_active(-1),
+            KeyCode::Down | KeyCode::Char('j') => transcript.scroll_active(1),
+            KeyCode::Home => transcript.scroll_active_to(false),
+            KeyCode::End => transcript.scroll_active_to(true),
             // Retry loading the selected track.
             KeyCode::Char('r') => {
                 if let Some(track) = transcript.selected.clone()
@@ -806,18 +804,18 @@ impl Player {
                     Self::load_transcript_track(transcript, &res.get_id(), args, &track).await;
                 }
             }
-            // Summarize the loaded script with the configured AI provider.
-            KeyCode::Char('s') if transcript.summary.is_empty() && !transcript.lines.is_empty() => {
-                match crate::transcript::summarize_lines(&transcript.lines).await {
-                    Ok((model, text)) => {
-                        let mut out = vec![format!("Model: {model}")];
-                        out.extend(text.lines().map(str::to_string));
-                        transcript.summary = out;
-                    }
-                    Err(e) => {
-                        transcript.summary = vec![format!("Summarize failed: {e:#}")];
-                    }
+            // Summarize the loaded script with the configured AI provider
+            // in the background so the TUI stays responsive.
+            KeyCode::Char('s') if !transcript.summarizing && !transcript.lines.is_empty() => {
+                if let Some(task) = summary_task.take() {
+                    task.abort();
                 }
+                transcript.summarizing = true;
+                transcript.summary.clear();
+                transcript.summary_scroll = 0;
+                transcript.tab = ui::TranscriptTab::Summary;
+                *summary_task = Some(crate::transcript::spawn_summarize(transcript.lines.clone()));
+                debug!("transcript: background summarize started");
             }
             _ => {}
         }
@@ -895,6 +893,9 @@ impl Player {
     ) {
         transcript.lines = vec!["Loading transcript…".to_string()];
         transcript.summary.clear();
+        transcript.summary_scroll = 0;
+        transcript.summarizing = false;
+        transcript.tab = ui::TranscriptTab::Script;
         transcript.scroll = 0;
         match crate::transcript::fetch_transcript_for(video_id, args, &track.lang).await {
             Ok((lang, lines)) => {

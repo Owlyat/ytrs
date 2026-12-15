@@ -12,7 +12,7 @@ use std::path::Path;
 use chrono::{Timelike, Utc};
 use lofty::file::{AudioFile, TaggedFile};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Clear, Gauge, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, Clear, Gauge, List, ListItem, ListState, Paragraph, Tabs};
 use ratatui_image::StatefulImage;
 use tracing::warn;
 
@@ -634,7 +634,7 @@ impl SuggestionState {
     }
 }
 
-/// Transcript overlay: script lines on top, AI summary below.
+/// Transcript overlay: tabbed reader with the script and an AI summary.
 #[derive(Default)]
 pub struct TranscriptState {
     pub open: bool,
@@ -643,6 +643,10 @@ pub struct TranscriptState {
     pub lines: Vec<String>,
     pub scroll: usize,
     pub summary: Vec<String>,
+    pub summary_scroll: usize,
+    pub summarizing: bool,
+    /// Active tab of the reading view (track picking is a separate level).
+    pub tab: TranscriptTab,
     // Track picking (shown first).
     pub picking: bool,
     pub tracks: Vec<TranscriptTrack>,
@@ -651,6 +655,30 @@ pub struct TranscriptState {
     pub filtering: bool,
     pub sel: usize,
     pub list_error: String,
+}
+
+/// Tabs of the transcript reading view, switched with `Tab`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum TranscriptTab {
+    #[default]
+    Script,
+    Summary,
+}
+
+impl TranscriptTab {
+    fn next(self) -> Self {
+        match self {
+            Self::Script => Self::Summary,
+            Self::Summary => Self::Script,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Script => "Script",
+            Self::Summary => "AI Summary",
+        }
+    }
 }
 
 /// One available transcript: manual subtitles or auto-generated captions.
@@ -690,6 +718,41 @@ impl TranscriptState {
         } else {
             self.render_reader(f, area, theme);
         }
+    }
+
+    /// Scroll the active tab by `delta` lines (j/k, Up/Down).
+    pub fn scroll_active(&mut self, delta: i32) {
+        match self.tab {
+            TranscriptTab::Script => {
+                let max = self.lines.len().saturating_sub(1);
+                self.scroll = (self.scroll as i32 + delta).clamp(0, max as i32) as usize;
+            }
+            TranscriptTab::Summary => {
+                let max = self.summary.len().saturating_sub(1);
+                self.summary_scroll =
+                    (self.summary_scroll as i32 + delta).clamp(0, max as i32) as usize;
+            }
+        }
+    }
+
+    /// Jump to the start/end of the active tab (Home/End).
+    pub fn scroll_active_to(&mut self, end: bool) {
+        match self.tab {
+            TranscriptTab::Script => {
+                self.scroll = if end { self.lines.len().saturating_sub(1) } else { 0 };
+            }
+            TranscriptTab::Summary => {
+                self.summary_scroll = if end {
+                    self.summary.len().saturating_sub(1)
+                } else {
+                    0
+                };
+            }
+        }
+    }
+
+    pub fn next_tab(&mut self) {
+        self.tab = self.tab.next();
     }
 
     fn render_picker(&self, f: &mut Frame<'_>, area: Rect, theme: &Theme) {
@@ -763,9 +826,11 @@ impl TranscriptState {
     }
 
     fn render_reader(&self, f: &mut Frame<'_>, area: Rect, theme: &Theme) {
+        // Tabs: [Script] [AI Summary]. The active pane fills the whole area
+        // so both the transcript and its summary can be scrolled with j/k.
         let chunks =
-            Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).split(area);
-        let header = if self.lang.is_empty() {
+            Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).split(area);
+        let base = if self.lang.is_empty() {
             format!("Transcript: {}", self.title)
         } else {
             format!("Transcript: {} [{}]", self.title, self.lang)
@@ -773,41 +838,69 @@ impl TranscriptState {
         let panel = || {
             Block::bordered().style(Style::default().fg(theme.player_fg()).bg(theme.player_bg()))
         };
+        let tabs: Vec<_> = [TranscriptTab::Script, TranscriptTab::Summary]
+            .into_iter()
+            .map(|tab| {
+                let label = if tab == self.tab {
+                    format!("[{}]", tab.label())
+                } else {
+                    format!(" {} ", tab.label())
+                };
+                Line::from(label).style(if tab == self.tab {
+                    Style::default()
+                        .fg(theme.sidebar_highlight_fg())
+                        .bg(theme.sidebar_highlight_bg())
+                } else {
+                    Style::default()
+                })
+            })
+            .collect();
+        Tabs::new(tabs)
+            .block(panel().title_top(base).title_alignment(HorizontalAlignment::Center))
+            .render(chunks[0], f.buffer_mut());
+
+        let (lines, scroll) = match self.tab {
+            TranscriptTab::Script => (&self.lines, self.scroll),
+            TranscriptTab::Summary => (&self.summary, self.summary_scroll),
+        };
         // Paginated: only the visible window is joined/rendered, so very
-        // long transcripts (tens of thousands of lines) stay cheap.
-        // `scroll` is the top line index.
-        let total = self.lines.len();
-        let page = chunks[0].height.saturating_sub(2).max(1) as usize;
-        let start = self.scroll.min(total.saturating_sub(1));
+        // long transcripts and summaries stay cheap.
+        let total = lines.len();
+        let page = chunks[1].height.saturating_sub(2).max(1) as usize;
+        let start = scroll.min(total.saturating_sub(1));
         let end = (start + page).min(total);
         let window = if total == 0 {
-            String::new()
+            match self.tab {
+                TranscriptTab::Script => "No transcript lines loaded.".to_string(),
+                TranscriptTab::Summary => {
+                    if self.summarizing {
+                        "Summarizing with AI…".to_string()
+                    } else {
+                        "Press 's' to summarize with AI (see `ai.toml`).".to_string()
+                    }
+                }
+            }
         } else {
-            self.lines[start..end].join("\n")
+            lines[start..end].join("\n")
+        };
+        let footer = match self.tab {
+            TranscriptTab::Script => {
+                "[(Tab) AI Summary | (j/k/▲▼) Scroll | (Home/End) | (r) Reload | (s) Summarize | (Esc) List]"
+            }
+            TranscriptTab::Summary => {
+                "[(Tab) Script | (j/k/▲▼) Scroll | (Home/End) | (s) Summarize | (Esc) List]"
+            }
         };
         Paragraph::new(window)
             .block(
                 panel()
                     .title_top(format!(
-                        "{header} [{}/{total}]",
+                        "{} [{}/{total}]",
+                        self.tab.label(),
                         if total == 0 { 0 } else { start + 1 }
                     ))
                     .title_alignment(HorizontalAlignment::Center)
-                    .title_bottom(
-                        "[(Esc) List | (▲▼/Home/End) Scroll | (r) Reload | (s) Summarize]",
-                    )
-                    .title_alignment(HorizontalAlignment::Center),
-            )
-            .render(chunks[0], f.buffer_mut());
-        let summary_text = if self.summary.is_empty() {
-            "Press 's' to summarize with AI (see `ai.toml`).".to_string()
-        } else {
-            self.summary.join("\n")
-        };
-        Paragraph::new(summary_text)
-            .block(
-                panel()
-                    .title_top("Summary")
+                    .title_bottom(footer)
                     .title_alignment(HorizontalAlignment::Center),
             )
             .render(chunks[1], f.buffer_mut());
