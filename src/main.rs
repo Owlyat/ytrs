@@ -1,4 +1,5 @@
 mod ai;
+mod ai_playlist;
 mod app;
 mod bootstrap;
 mod cli;
@@ -25,6 +26,11 @@ async fn main() -> Result<()> {
     info!("ytrs starting");
     let args = cli::Cli::parse();
     debug!(?args, "parsed CLI args");
+    if args.ai_setup {
+        info!("running AI setup");
+        ai::setup().await?;
+        return Ok(());
+    }
     if matches!(args.command, Some(cli::AppActionCli::Update)) {
         info!("updating yt-dlp");
         download::update_yt_dlp(&args).await?;

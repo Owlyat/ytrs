@@ -150,27 +150,36 @@ pub(crate) fn get_libs(args: &Cli) -> Libraries {
     Libraries::new(youtube, ffmpeg)
 }
 
+fn downloader_builder(args: &Cli) -> yt_dlp::DownloaderBuilder {
+    let downloader = Downloader::builder(get_libs(args), get_libs_path(args).1);
+    let downloader = match &args.cookies_from_browser {
+        Some(browser) => downloader.with_cookies_from_browser(browser.clone()),
+        None => downloader,
+    };
+    let downloader = match &args.cookies {
+        Some(path) => downloader.with_cookies(path.clone()),
+        None => downloader,
+    };
+    args.js_runtime.iter().fold(downloader, |builder, runtime| {
+        builder.add_arg(format!("--js-runtimes={runtime}"))
+    })
+}
+
 pub(crate) async fn get_downloader(args: &Cli) -> Result<Downloader> {
-    let (_, out) = get_libs_path(args);
-    let libs = get_libs(args);
-    Downloader::builder(libs, out)
+    downloader_builder(args)
         .build()
         .await
         .context("Failed to retrieve Youtube Fetcher")
 }
 
 pub async fn update_yt_dlp(args: &Cli) -> Result<()> {
-    let (libs, out) = get_libs_path(args);
-    let libraries = Libraries::new(libs.join("yt-dlp"), libs.join("ffmpeg"));
-    let dl = Downloader::builder(libraries, out).build().await?;
+    let dl = downloader_builder(args).build().await?;
     dl.update_downloader().await?;
     Ok(())
 }
 
 pub(crate) async fn fetch_video_info(args: &Cli, video_id: &str) -> Result<Video> {
-    let (libs, out) = get_libs_path(args);
-    let libraries = Libraries::new(libs.join("yt-dlp"), libs.join("ffmpeg"));
-    let downloader = Downloader::builder(libraries, out)
+    let downloader = downloader_builder(args)
         .build()
         .await
         .context("Failed to initialize yt-dlp")?;

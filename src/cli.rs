@@ -8,6 +8,18 @@ pub struct Cli {
     pub libs_path: Option<PathBuf>,
     #[clap(short, long)]
     pub output_path: Option<PathBuf>,
+    /// Configure the AI provider, base URL, and model interactively
+    #[clap(long)]
+    pub ai_setup: bool,
+    /// Extract cookies from this browser for yt-dlp (e.g. firefox, chrome, edge)
+    #[clap(long, global = true)]
+    pub cookies_from_browser: Option<String>,
+    /// Netscape cookie file to pass to yt-dlp
+    #[clap(long, global = true)]
+    pub cookies: Option<PathBuf>,
+    /// JavaScript runtime for yt-dlp extraction (e.g. deno, node); repeatable
+    #[clap(long = "js-runtime", global = true)]
+    pub js_runtime: Vec<String>,
     #[command(subcommand)]
     pub command: Option<AppActionCli>,
 }

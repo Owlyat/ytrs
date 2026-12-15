@@ -91,6 +91,11 @@ impl Playlist {
         self.items.get(idx)
     }
 
+    /// IDs of all queued entries.
+    pub fn ids(&self) -> Vec<String> {
+        self.items.iter().map(PlaylistItem::id).collect()
+    }
+
     /// Remember which queue entry is playing.
     pub fn set_position(&mut self, idx: usize) {
         if idx < self.items.len() {
@@ -167,7 +172,7 @@ impl Playlist {
         }
         let list = if self.items.is_empty() {
             List::new(vec![ListItem::from(
-                "(empty — press p on a search result)",
+                "(empty — press p on a result, or a for AI)",
             )])
         } else {
             List::new(
@@ -181,7 +186,7 @@ impl Playlist {
             Block::bordered()
                 .title_top(format!("Playlist ({})", self.items.len()))
                 .title_alignment(HorizontalAlignment::Center)
-                .title_bottom("[j/k] Select | [d] Remove | [J/K] Move | [Enter] Play | loop ∞ | (Esc/Sh+P) Close")
+                .title_bottom("[j/k] Select | [d] Remove | [J/K] Move | [Enter] Play | [a] AI | loop ∞ | Esc Close")
                 .title_alignment(HorizontalAlignment::Center)
                 .style(
                     Style::default()

@@ -1,3 +1,4 @@
+use crate::ai_playlist::AiPlaylistTask;
 use crate::app::midi::{MidiRuntime, u32_to_midi};
 use crate::app::{AppAction, AudioFormat, Format, YoutubeAPI, YoutubeResponse};
 use crate::cli::Cli;
@@ -396,6 +397,7 @@ impl Player {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn handle_playlist_event(
         playlist: &mut Playlist,
+        playlist_ai: &mut ui::PlaylistAiState,
         response: &mut Option<YoutubeResponse>,
         file: &mut Option<(TaggedFile, String)>,
         mpv: &mut MpvIpc,
@@ -412,6 +414,7 @@ impl Player {
             KeyCode::Esc | KeyCode::Char('P') => {
                 playlist.toggle();
             }
+            KeyCode::Char('a') => playlist_ai.open(),
             KeyCode::Up | KeyCode::Char('k') => playlist.select_prev(),
             KeyCode::Down | KeyCode::Char('j') => playlist.select_next(),
             KeyCode::Char('K') => playlist.move_selected(-1),
@@ -422,6 +425,90 @@ impl Player {
                     playlist.set_position(playlist.selected_index());
                     Self::play_item(response, file, mpv, img, args, item, audio_only, picker).await;
                 }
+            }
+            _ => {}
+        }
+    }
+
+    /// Handle the AI playlist form: edit Genre/Entries, submit, or cancel.
+    pub(super) fn handle_playlist_ai_event(
+        state: &mut ui::PlaylistAiState,
+        api: Option<YoutubeAPI>,
+        playlist: &Playlist,
+        task: &mut Option<AiPlaylistTask>,
+        event: &ratatui::crossterm::event::Event,
+    ) {
+        let Some(key) = event.as_key_press_event() else {
+            return;
+        };
+        if state.loading {
+            if key.code == KeyCode::Esc {
+                if let Some(task) = task.take() {
+                    task.abort();
+                }
+                state.loading = false;
+                state.notice = "Cancelled".to_string();
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => state.close(),
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
+                let focus_entries = state.field == ui::PlaylistAiField::Genre;
+                state.field = match state.field {
+                    ui::PlaylistAiField::Genre => ui::PlaylistAiField::Entries,
+                    ui::PlaylistAiField::Entries => ui::PlaylistAiField::Genre,
+                };
+                if focus_entries {
+                    state.entries_fresh = true;
+                }
+            }
+            KeyCode::Backspace => {
+                let field = match state.field {
+                    ui::PlaylistAiField::Genre => &mut state.genre,
+                    ui::PlaylistAiField::Entries => {
+                        state.entries_fresh = false;
+                        &mut state.entries
+                    }
+                };
+                field.pop();
+            }
+            KeyCode::Char(c) => match state.field {
+                ui::PlaylistAiField::Genre => state.genre.push(c),
+                ui::PlaylistAiField::Entries if c.is_ascii_digit() && state.entries.len() < 2 => {
+                    if state.entries_fresh {
+                        state.entries.clear();
+                        state.entries_fresh = false;
+                    }
+                    state.entries.push(c);
+                }
+                ui::PlaylistAiField::Entries => {}
+            },
+            KeyCode::Enter => {
+                let genre = state.genre.trim().to_string();
+                if genre.is_empty() {
+                    state.notice = "Enter a genre or vibe first.".to_string();
+                    return;
+                }
+                let Some(count) = state
+                    .entries
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|count| (1..=50).contains(count))
+                else {
+                    state.notice = "Entries must be a number from 1 to 50.".to_string();
+                    return;
+                };
+                state.loading = true;
+                state.notice.clear();
+                debug!(genre, count, "ai_playlist: starting generation");
+                *task = Some(tokio::spawn(crate::ai_playlist::generate(
+                    genre,
+                    count,
+                    api.unwrap_or_default(),
+                    playlist.ids(),
+                )));
             }
             _ => {}
         }

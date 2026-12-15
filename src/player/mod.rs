@@ -1,3 +1,4 @@
+use crate::ai_playlist::AiPlaylistTask;
 use crate::app::midi::MidiRuntime;
 use crate::app::{AppAction, LaunchOptions, YoutubeAPI, YoutubeResponse};
 use crate::cli::{Cli, ImgProtocol};
@@ -264,6 +265,8 @@ impl Player {
         let mut transcript = ui::TranscriptState::default();
         let mut setup = ui::SetupState::default();
         let mut playlist = Playlist::default();
+        let mut playlist_ai = ui::PlaylistAiState::default();
+        let mut ai_playlist_task: Option<AiPlaylistTask> = None;
         let mut audio_device_names: Vec<String> = Vec::new();
         // Last seen mpv idle state, for playlist auto-advance on track end.
         let mut was_idle = true;
@@ -408,6 +411,63 @@ impl Player {
                 }
             }
 
+            // AI playlist generation finished: append entries, then collect
+            // the result without blocking the event loop.
+            if ai_playlist_task
+                .as_ref()
+                .is_some_and(|task| task.is_finished())
+                && let Some(task) = ai_playlist_task.take()
+            {
+                match task.await {
+                    Ok(Ok(result)) => {
+                        let was_empty = playlist.is_empty();
+                        let start = playlist.len();
+                        let count = result.entries.len();
+                        let requested =
+                            playlist_ai.entries.trim().parse::<usize>().unwrap_or(count);
+                        for entry in result.entries {
+                            playlist.add(PlaylistItem::Stream(Box::new(entry)));
+                        }
+                        playlist_ai.loading = false;
+                        if let Some(warning) = result.warning {
+                            playlist_ai.notice = warning;
+                            let remaining = requested.saturating_sub(count);
+                            if remaining > 0 {
+                                playlist_ai.entries = remaining.to_string();
+                                playlist_ai.entries_fresh = true;
+                            }
+                        } else {
+                            playlist_ai.close();
+                        }
+                        if was_empty && let Some(item) = playlist.get(start).cloned() {
+                            playlist.set_position(start);
+                            Self::play_item(
+                                response,
+                                &mut file,
+                                &mut mpv,
+                                &mut img,
+                                &self.args,
+                                item,
+                                audio_only,
+                                picker.as_ref(),
+                            )
+                            .await;
+                        }
+                        debug!(count, "run_tui: AI playlist generated");
+                    }
+                    Ok(Err(e)) => {
+                        warn!(?e, "run_tui: AI playlist generation failed");
+                        playlist_ai.loading = false;
+                        playlist_ai.notice = e;
+                    }
+                    Err(e) => {
+                        warn!(?e, "run_tui: AI playlist task failed");
+                        playlist_ai.loading = false;
+                        playlist_ai.notice = "AI playlist generation failed.".to_string();
+                    }
+                }
+            }
+
             if let Err(e) = term.draw(|f| {
                 let mut ctx = ui::DrawCtx {
                     playback: ui::Playback {
@@ -429,6 +489,7 @@ impl Player {
                     setup: &setup,
                     suggestion: &mut suggestion,
                     playlist: &playlist,
+                    playlist_ai: &mut playlist_ai,
                     media: ui::Media::from_parts(response, &file, empty_player),
                     artwork: if launch.no_art {
                         &mut no_art_img
@@ -461,6 +522,16 @@ impl Player {
                     sidebar: sidebar.open,
                     search: open_popup,
                 });
+                if playlist_ai.open {
+                    Self::handle_playlist_ai_event(
+                        &mut playlist_ai,
+                        self.api,
+                        &playlist,
+                        &mut ai_playlist_task,
+                        &event,
+                    );
+                    continue;
+                }
                 match view {
                     View::Setup => {
                         match Self::handle_setup_event(
@@ -537,6 +608,7 @@ impl Player {
                     View::Playlist => {
                         Self::handle_playlist_event(
                             &mut playlist,
+                            &mut playlist_ai,
                             response,
                             &mut file,
                             &mut mpv,
@@ -618,6 +690,9 @@ impl Player {
                                 if let Some(task) = thumb_task.take() {
                                     task.abort();
                                 }
+                                if let Some(task) = ai_playlist_task.take() {
+                                    task.abort();
+                                }
                                 break;
                             }
                             ControlFlow::Continue(()) => {}
@@ -625,6 +700,9 @@ impl Player {
                     }
                 }
             }
+        }
+        if let Some(task) = ai_playlist_task.take() {
+            task.abort();
         }
         mpv.quit().await;
         ratatui::restore();

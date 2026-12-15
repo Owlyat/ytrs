@@ -181,12 +181,12 @@ pub(crate) async fn fetch_yt_thumbnail(video_id: &str, args: &Cli) -> Result<Dyn
     let thumbnail_url = if crate::download::ytdlp_exist(args) {
         crate::download::fetch_video_info(args, video_id)
             .await
-            .context("Could not get fetcher")?
-            .thumbnail
-            .context("Could not get thumbnail")?
+            .ok()
+            .and_then(|video| video.thumbnail)
     } else {
-        format!("https://img.youtube.com/vi/{video_id}/hqdefault.jpg")
-    };
+        None
+    }
+    .unwrap_or_else(|| format!("https://img.youtube.com/vi/{video_id}/hqdefault.jpg"));
     let thumbnail_bytes = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()?
