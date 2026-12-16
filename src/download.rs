@@ -68,78 +68,33 @@ pub(crate) async fn install_lib(args: &Cli) -> Result<()> {
     info!("install_lib: installing yt-dlp and ffmpeg");
     let (exec_dir, _) = get_libs_path(args);
     debug!(?exec_dir, "install_lib: target directory");
+    if let Err(e) = std::fs::create_dir_all(&exec_dir) {
+        warn!(?e, dir = %exec_dir.display(), "could not create libraries directory");
+    }
     install_libraries!(exec_dir)?;
     info!("install_lib: done");
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
+/// Resolve library and output directories on every platform from the single
+/// shared config dir (`~/.config/ytrs`, XDG/macOS aware). The output dir is
+/// created here so first-run downloads and transcript saves never fail with
+/// `NotFound`.
 pub(crate) fn get_libs_path(args: &Cli) -> (PathBuf, PathBuf) {
-    let base = crate::utility::home_dir().map(|home| home.join(".config").join("ytrs"));
-    let exec_dir = if let Some(libs_path) = &args.libs_path {
-        libs_path.join("libs")
-    } else if let Some(base) = &base {
-        base.join("libs")
-    } else {
-        PathBuf::from("libs")
-    };
-    let output_dir = if let Some(output) = &args.output_path {
-        output.join("output")
-    } else if let Some(base) = &base {
-        base.join("output")
-    } else {
-        PathBuf::from("output")
-    };
-    (exec_dir, output_dir)
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn get_libs_path(args: &Cli) -> (PathBuf, PathBuf) {
-    let exec_dir = if let Some(libs_path) = &args.libs_path {
-        libs_path.join("libs")
-    } else if let Ok(home_path_str) = std::env::var("HOME") {
-        PathBuf::from(home_path_str)
-            .join(".config")
-            .join("ytrs")
-            .join("libs")
-    } else {
-        PathBuf::from("libs")
-    };
-    let output_dir = if let Some(output) = &args.output_path {
-        output.join("output")
-    } else if let Ok(home_path_str) = std::env::var("HOME") {
-        PathBuf::from(home_path_str)
-            .join(".config")
-            .join("ytrs")
-            .join("output")
-    } else {
-        PathBuf::from("output")
-    };
-    (exec_dir, output_dir)
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn get_libs_path(args: &Cli) -> (PathBuf, PathBuf) {
-    let exec_dir = if let Some(libs_path) = &args.libs_path {
-        libs_path.join("libs")
-    } else if let Ok(home_path_str) = std::env::var("HOME") {
-        PathBuf::from(home_path_str)
-            .join(".config")
-            .join("ytrs")
-            .join("libs")
-    } else {
-        PathBuf::from("libs")
-    };
-    let output_dir = if let Some(output) = &args.output_path {
-        output.join("output")
-    } else if let Ok(home_path_str) = std::env::var("HOME") {
-        PathBuf::from(home_path_str)
-            .join(".config")
-            .join("ytrs")
-            .join("output")
-    } else {
-        PathBuf::from("output")
-    };
+    let base = crate::config::ytrs_config_dir();
+    let exec_dir = args
+        .libs_path
+        .as_ref()
+        .map(|p| p.join("libs"))
+        .unwrap_or_else(|| base.join("libs"));
+    let output_dir = args
+        .output_path
+        .as_ref()
+        .map(|p| p.join("output"))
+        .unwrap_or_else(|| base.join("output"));
+    if let Err(e) = std::fs::create_dir_all(&output_dir) {
+        warn!(?e, dir = %output_dir.display(), "could not create output directory");
+    }
     (exec_dir, output_dir)
 }
 

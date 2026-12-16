@@ -367,12 +367,48 @@ impl Theme {
     }
 }
 
-/// Base config directory (`~/.config/ytrs`), Windows-aware.
-/// Used for `theme.toml`, the release-mode log file, etc.
+/// Base config directory for application data.
+///
+/// - Linux: `$XDG_CONFIG_HOME/ytrs`, or `~/.config/ytrs` when unset.
+/// - macOS: `~/Library/Application Support/ytrs`.
+/// - Windows: `%USERPROFILE%/.config/ytrs` (kept for compatibility).
+///
+/// If the home directory cannot be resolved at all, falls back to
+/// `.config/ytrs` relative to the current directory (never silently to
+/// the bare cwd, so config files stay grouped in one place).
 pub fn ytrs_config_dir() -> PathBuf {
-    crate::utility::home_dir()
-        .map(|home| home.join(".config").join("ytrs"))
-        .unwrap_or_else(|| PathBuf::from("."))
+    #[cfg(target_os = "macos")]
+    let base = macos_config_base();
+    #[cfg(target_os = "linux")]
+    let base = linux_config_base();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let base = legacy_config_base();
+
+    base.unwrap_or_else(|| PathBuf::from(".config").join("ytrs"))
+}
+
+/// Linux: `$XDG_CONFIG_HOME/ytrs` or `~/.config/ytrs`.
+fn linux_config_base() -> Option<PathBuf> {
+    let root = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| s.trim().starts_with('/'))
+        .map(PathBuf::from)
+        .or_else(|| crate::utility::home_dir().map(|home| home.join(".config")));
+    root.map(|p| p.join("ytrs"))
+}
+
+/// macOS: `~/Library/Application Support/ytrs`.
+fn macos_config_base() -> Option<PathBuf> {
+    crate::utility::home_dir().map(|home| {
+        home.join("Library")
+            .join("Application Support")
+            .join("ytrs")
+    })
+}
+
+/// Windows and other platforms: `~/.config/ytrs` (legacy layout).
+fn legacy_config_base() -> Option<PathBuf> {
+    crate::utility::home_dir().map(|home| home.join(".config").join("ytrs"))
 }
 
 fn config_dir() -> PathBuf {

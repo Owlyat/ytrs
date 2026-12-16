@@ -68,3 +68,32 @@ fn empty_file_means_defaults() {
     Theme::overlay(&mut theme, file);
     assert_eq!(theme.player.bg, Theme::preset("default").player.bg);
 }
+
+#[test]
+fn config_dir_is_platform_appropriate() {
+    let dir = ytrs_config_dir();
+    assert_eq!(dir.file_name().unwrap(), "ytrs");
+    #[cfg(target_os = "macos")]
+    assert!(dir.to_string_lossy().contains("Application Support"));
+    #[cfg(target_os = "linux")]
+    if std::env::var("XDG_CONFIG_HOME").is_err() {
+        // Without XDG_CONFIG_HOME, the default is ~/.config/ytrs.
+        if let Some(home) = crate::utility::home_dir() {
+            assert_eq!(dir, home.join(".config").join("ytrs"));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    assert!(dir.to_string_lossy().contains(".config"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn config_dir_honors_xdg_config_home() {
+    // Set a synthetic XDG_CONFIG_HOME and verify the resulting path.
+    // Uses a temp-style absolute path unique to this test.
+    let custom = std::env::temp_dir().join("ytrs-xdg-test");
+    std::env::set_var("XDG_CONFIG_HOME", &custom);
+    let dir = ytrs_config_dir();
+    std::env::remove_var("XDG_CONFIG_HOME");
+    assert_eq!(dir, custom.join("ytrs"));
+}
