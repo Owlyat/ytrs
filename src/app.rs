@@ -333,9 +333,7 @@ impl YoutubeRs {
                 };
                 debug!(has_response = response.is_some(), "run: launching TUI");
                 let opt_thumbnail = if let Some(res) = &response {
-                    crate::search::fetch_yt_thumbnail(&res.get_id(), &self.args)
-                        .await
-                        .ok()
+                    crate::search::fetch_response_thumbnail(res).await.ok()
                 } else {
                     None
                 };

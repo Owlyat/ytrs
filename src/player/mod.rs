@@ -855,7 +855,7 @@ impl Player {
             Ok(_) => debug!("play_item: loadfile command succeeded"),
             Err(e) => error!(?e, "play_item: loadfile command FAILED"),
         }
-        *img = crate::search::load_thumbnail(args, &vid.get_id(), picker).await;
+        *img = crate::search::load_thumbnail(&vid, picker).await;
         *response = Some(vid);
     }
 

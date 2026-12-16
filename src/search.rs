@@ -177,35 +177,60 @@ pub(crate) async fn match_url_response(
     }
 }
 
-pub(crate) async fn fetch_yt_thumbnail(video_id: &str, args: &Cli) -> Result<DynamicImage> {
-    let thumbnail_url = if crate::download::ytdlp_exist(args) {
-        crate::download::fetch_video_info(args, video_id)
-            .await
-            .ok()
-            .and_then(|video| video.thumbnail)
-    } else {
-        None
-    }
-    .unwrap_or_else(|| format!("https://img.youtube.com/vi/{video_id}/hqdefault.jpg"));
-    let thumbnail_bytes = reqwest::Client::builder()
+/// Download and decode an image from a URL.
+async fn fetch_image(url: &str) -> Result<DynamicImage> {
+    let bytes = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()?
-        .get(&thumbnail_url)
+        .get(url)
         .send()
         .await?
         .error_for_status()?
         .bytes()
         .await?;
-    Ok(image::load_from_memory(&thumbnail_bytes)?)
+    Ok(image::load_from_memory(&bytes)?)
 }
 
-/// Load a YouTube thumbnail and convert it to a ratatui-image protocol, or None on failure.
+/// YouTube's well-known fallback thumbnail for a video id.
+pub(crate) async fn fetch_yt_thumbnail(video_id: &str) -> Result<DynamicImage> {
+    fetch_image(&format!(
+        "https://img.youtube.com/vi/{video_id}/hqdefault.jpg"
+    ))
+    .await
+}
+
+/// Thumbnail of a response, using a URL already carried by the search/details
+/// data when possible. Playing a result must not re-run yt-dlp just to resolve
+/// a thumbnail: a second full fetch on top of the playback future overflows the
+/// main thread's stack and kills the TUI.
+pub(crate) async fn fetch_response_thumbnail(res: &YoutubeResponse) -> Result<DynamicImage> {
+    let url = thumb_url_best(res).map(|(_, url)| url);
+    match url {
+        Some(url) => fetch_image(&url).await,
+        None => fetch_yt_thumbnail(&res.get_id()).await,
+    }
+}
+
+/// Largest known thumbnail `(id, url)` of a response.
+pub(crate) fn thumb_url_best(res: &YoutubeResponse) -> Option<(String, String)> {
+    let (id, thumbs) = match res {
+        YoutubeResponse::Video(v) => (v.id.clone(), &v.thumbnails),
+        YoutubeResponse::Track(t) => (t.id.clone(), &t.covers),
+    };
+    thumbs
+        .iter()
+        .filter(|t| t.width > 0)
+        .max_by_key(|t| t.width)
+        .or_else(|| thumbs.first())
+        .map(|t| (id, t.url.clone()))
+}
+
+/// Load a response thumbnail and convert it to a ratatui-image protocol, or None on failure.
 pub(crate) async fn load_thumbnail(
-    args: &Cli,
-    video_id: &str,
+    res: &YoutubeResponse,
     picker: Option<&ratatui_image::picker::Picker>,
 ) -> Option<ratatui_image::protocol::StatefulProtocol> {
-    let dyn_img = fetch_yt_thumbnail(video_id, args).await.ok()?;
+    let dyn_img = fetch_response_thumbnail(res).await.ok()?;
     let picker = picker?;
     Some(picker.new_resize_protocol(dyn_img))
 }
