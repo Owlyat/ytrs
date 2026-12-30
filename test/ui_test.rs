@@ -1,6 +1,12 @@
 use super::*;
 use ratatui::{Terminal, backend::TestBackend};
 
+fn typed(text: &str) -> TextInput {
+    let mut input = TextInput::default();
+    input.set(text);
+    input
+}
+
 fn draw_frame(width: u16, height: u16, started: bool) -> ratatui::buffer::Buffer {
     let backend = TestBackend::new(width, height);
     let mut term = Terminal::new(backend).unwrap();
@@ -12,7 +18,7 @@ fn draw_frame(width: u16, height: u16, started: bool) -> ratatui::buffer::Buffer
         let search = SearchView {
             results: &[],
             selected: &mut list_state,
-            query: "",
+            query: &TextInput::default(),
             api: None,
             searching: false,
             notice: "",
@@ -38,6 +44,7 @@ fn draw_frame(width: u16, height: u16, started: bool) -> ratatui::buffer::Buffer
             playlist_ai: &mut playlist_ai,
             media: Media::Empty,
             artwork: &mut None,
+            spectrum: None,
             theme: &theme,
             sidebar: &mut sidebar,
         };
@@ -67,8 +74,8 @@ fn ai_playlist_popup_renders_form() {
         let theme = Theme::default();
         let mut state = PlaylistAiState::default();
         state.open();
-        state.genre = "synthwave".to_string();
-        state.entries = "7".to_string();
+        state.genre.set("synthwave");
+        state.entries.set("7");
         state.notice = "Asking AI…".to_string();
         state.render(f, f.area(), &theme);
     })
@@ -121,7 +128,7 @@ fn artwork_does_not_cover_panel() {
         let search = SearchView {
             results: &[],
             selected: &mut list_state,
-            query: "",
+            query: &TextInput::default(),
             api: None,
             searching: false,
             notice: "",
@@ -147,6 +154,7 @@ fn artwork_does_not_cover_panel() {
             playlist_ai: &mut playlist_ai,
             media: Media::Empty,
             artwork: &mut art,
+            spectrum: None,
             theme: &theme,
             sidebar: &mut sidebar,
         };
@@ -170,7 +178,7 @@ fn search_shows_loading_status() {
         let mut search = SearchView {
             results: &[],
             selected: &mut list_state,
-            query: "strange",
+            query: &typed("strange"),
             api: None,
             searching: true,
             notice: "",
@@ -204,7 +212,7 @@ fn search_shows_error_notice() {
         let mut search = SearchView {
             results: &[],
             selected: &mut list_state,
-            query: "strange",
+            query: &typed("strange"),
             api: None,
             searching: false,
             notice: "YouTube search failed: offline",
@@ -274,7 +282,7 @@ fn transcript_picker_lists_and_filters_tracks() {
         };
         state.render(f, f.area(), &theme);
         // Filter down to French only.
-        state.filter = "fr".to_string();
+        state.filter.set("fr");
         assert_eq!(state.visible_tracks().len(), 1);
         assert_eq!(state.visible_tracks()[0].lang, "fr");
     })
@@ -334,7 +342,7 @@ fn stream_panel_renders_for_music_track() {
         let search = SearchView {
             results: &[],
             selected: &mut list_state,
-            query: "",
+            query: &TextInput::default(),
             api: None,
             searching: false,
             notice: "",
@@ -360,6 +368,7 @@ fn stream_panel_renders_for_music_track() {
             playlist_ai: &mut playlist_ai,
             media: Media::Stream(&response),
             artwork: &mut None,
+            spectrum: None,
             theme: &theme,
             sidebar: &mut sidebar,
         };

@@ -50,6 +50,11 @@ When the provider server is unreachable, setup falls back to local listings: `ol
 
 For a local backend (`server = "ollama"`, `"llama.cpp"`, or `"vllm"`), ytrs starts `ollama serve` or `vllm serve` on demand when the API is unreachable. llama.cpp is different: if its HTTP server is unavailable, ytrs runs `llama cli` directly for that request and reads the response from a temporary output file; no llama.cpp server is started. Only `localhost`, `127.0.0.1`, and `::1` endpoints are eligible; started servers are left running after ytrs exits.
 
+### Local files
+Artwork comes from the file's tags, then an image with the same name, then `cover`/`folder`/`front`/`album` (`.jpg`, `.png`, `.webp`) in the same folder. Without any, a spectrum analyser is shown instead.
+
+If artwork does not display, try `ytrs player --img-protocol halfblocks` (also `sixel`, `kitty`, `iterm2`).
+
 ### AI playlists
 Open the play queue with `Shift+P`, then press `a`. Enter a genre or vibe and the number of entries (1-50). The configured AI server proposes searches, picks matching results, and appends them to the queue; partial results can be topped up by pressing `Enter` again. This uses the same `ai.toml` configuration as transcript summaries. If the model returns invalid JSON, ytrs falls back to the search results for that round and shows a warning.
 

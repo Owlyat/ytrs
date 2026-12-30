@@ -1,6 +1,6 @@
 [package]
 name = "ytrs"
-version = "0.1.5"
+version = "0.2.0"
 authors = ["Owlyat"]
 edition = "2024"
 rust-version = "1.100"
@@ -24,12 +24,14 @@ anyhow = "1.0"
 ratatui = "0.30.2"
 rustypipe = "0.11"
 serde_json = "1.0"
-tokio = { version = "1.52", features = ["full"] }
-yt-dlp = "2.9.0"
+tokio = { version = "1.55", features = ["full"] }
+yt-dlp = "2.11"
 ratatui-image = { version = "11.0.8", features = ["crossterm", "image-defaults"], default-features = false }
-reqwest = "0.13.5"
+reqwest = "0.13.6"
 image = "0.25.10"
 ratatui-macros = "0.7.0"
+ratatui-textarea = "0.9.5"
+rustfft = "6"
 strum = { version = "0.28", features = ["derive"] }
 chrono = "0.4"
 terminal-clipboard = "0.4"
@@ -37,12 +39,10 @@ thiserror = "2.0"
 serde = "1.0"
 tokio-util = "0.7"
 clap = { version = "4.6", features = ["derive"] }
-inquire = "0.9"
-lofty = "0.25"
-midir = "0.11"
-ratatui-textarea = "0.9.1"
-ratatui-explorer = "0.3.0"
+inquire = "0.9.5"
+lofty = "0.26"
+midir = "0.11.2"
 tracing = { version = "0.1.44", features = ["release_max_level_info"] }
 tracing-appender = "0.2.5"
 tracing-subscriber = "0.3.23"
-toml = "1.1.4"
+toml = "1.2"

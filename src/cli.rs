@@ -102,6 +102,8 @@ pub enum ImgProtocol {
     Auto,
     /// Cell-based fallback, always works
     Halfblocks,
+    /// Sixel graphics (needs terminal support)
+    Sixel,
     /// GPU-graphics protocol (needs terminal support)
     Kitty,
     /// Inline images (needs terminal support, may cover the TUI if broken)

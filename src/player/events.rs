@@ -2,6 +2,7 @@ use crate::ai_playlist::AiPlaylistTask;
 use crate::app::midi::{MidiRuntime, u32_to_midi};
 use crate::app::{AppAction, AudioFormat, Format, YoutubeAPI, YoutubeResponse};
 use crate::cli::Cli;
+use crate::input::TextInput;
 use crate::mpv::MpvIpc;
 use crate::playlist::{Playlist, PlaylistItem};
 use crate::search::{SearchTask, SuggestCursor, SuggestTask, ThumbTask};
@@ -9,7 +10,7 @@ use crate::sidebar::Sidebar;
 use crate::ui;
 use anyhow::Result;
 use lofty::file::TaggedFile;
-use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+use ratatui::crossterm::event::KeyCode;
 use ratatui::widgets::ListState;
 use ratatui_image::picker;
 use serde_json::json;
@@ -29,7 +30,7 @@ impl Player {
         open_popup: &mut bool,
         videos_list: &mut Vec<(String, YoutubeResponse)>,
         selected_list_item: &mut ListState,
-        popup_query: &mut String,
+        popup_query: &mut TextInput,
         img: &mut Option<ratatui_image::protocol::StatefulProtocol>,
         audio_only: bool,
         picker: Option<&picker::Picker>,
@@ -52,17 +53,9 @@ impl Player {
             None
         };
         // NOTE: `p` with a picked item is the playlist shortcut below, not text.
-        if let KeyCode::Char(ch) = key.code
-            && (ch != 'p' || picked.is_none())
-        {
-            popup_query.push(ch);
-        }
-        if key.code == KeyCode::Backspace {
-            if key.modifiers == KeyModifiers::CONTROL {
-                popup_query.clear();
-            } else {
-                popup_query.pop();
-            }
+        if key.code != KeyCode::Char('p') || picked.is_none() {
+            // Up/Down fall through: a single line has nowhere to move.
+            popup_query.handle(key);
         }
         if key.code == KeyCode::Tab {
             // Switch the search source only: mpv keeps playing untouched.
@@ -113,11 +106,11 @@ impl Player {
                 if search_task.is_none()
                     && let Some(api) = self.api
                 {
-                    debug!(query = %popup_query, ?api, "popup: spawning background search");
+                    debug!(query = %popup_query.text(), ?api, "popup: spawning background search");
                     videos_list.clear();
                     selected_list_item.select(None);
                     search_error.take();
-                    let query = popup_query.clone();
+                    let query = popup_query.text().to_string();
                     *search_task = Some(tokio::spawn(crate::search::run_search(api, query)));
                 }
             }
@@ -466,35 +459,15 @@ impl Player {
                     state.entries_fresh = true;
                 }
             }
-            KeyCode::Backspace => {
-                let field = match state.field {
-                    ui::PlaylistAiField::Genre => &mut state.genre,
-                    ui::PlaylistAiField::Entries => {
-                        state.entries_fresh = false;
-                        &mut state.entries
-                    }
-                };
-                field.pop();
-            }
-            KeyCode::Char(c) => match state.field {
-                ui::PlaylistAiField::Genre => state.genre.push(c),
-                ui::PlaylistAiField::Entries if c.is_ascii_digit() && state.entries.len() < 2 => {
-                    if state.entries_fresh {
-                        state.entries.clear();
-                        state.entries_fresh = false;
-                    }
-                    state.entries.push(c);
-                }
-                ui::PlaylistAiField::Entries => {}
-            },
             KeyCode::Enter => {
-                let genre = state.genre.trim().to_string();
+                let genre = state.genre.text().trim().to_string();
                 if genre.is_empty() {
                     state.notice = "Enter a genre or vibe first.".to_string();
                     return;
                 }
                 let Some(count) = state
                     .entries
+                    .text()
                     .trim()
                     .parse::<usize>()
                     .ok()
@@ -513,7 +486,25 @@ impl Player {
                     playlist.ids(),
                 )));
             }
-            _ => {}
+            _ => match state.field {
+                ui::PlaylistAiField::Genre => state.genre.handle(key),
+                ui::PlaylistAiField::Entries => {
+                    if let KeyCode::Char(c) = key.code {
+                        // Digits only; the first one replaces the default.
+                        if !c.is_ascii_digit() {
+                            return;
+                        }
+                        if state.entries_fresh {
+                            state.entries.clear();
+                        }
+                        if state.entries.text().len() >= 2 {
+                            return;
+                        }
+                    }
+                    state.entries_fresh = false;
+                    state.entries.handle(key);
+                }
+            },
         }
     }
 
@@ -834,6 +825,24 @@ impl Player {
         let visible_len = transcript.visible_tracks().len();
         let max_sel = visible_len.saturating_sub(1);
         transcript.sel = transcript.sel.min(max_sel);
+        // While filtering, everything but Esc/Enter/Up/Down edits the filter.
+        if transcript.filtering {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Up | KeyCode::Down => {}
+                KeyCode::Char('/') => {
+                    transcript.filtering = false;
+                    return;
+                }
+                _ => {
+                    let before = transcript.filter.text().to_string();
+                    transcript.filter.handle(key);
+                    if transcript.filter.text() != before {
+                        transcript.sel = 0;
+                    }
+                    return;
+                }
+            }
+        }
         match key.code {
             KeyCode::Esc => {
                 if transcript.filtering {
@@ -842,24 +851,12 @@ impl Player {
                     transcript.open = false;
                 }
             }
-            KeyCode::Char('/') => {
-                transcript.filtering = !transcript.filtering;
-            }
+            KeyCode::Char('/') => transcript.filtering = true,
             KeyCode::Up | KeyCode::Char('k') => {
                 transcript.sel = transcript.sel.saturating_sub(1);
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 transcript.sel = (transcript.sel + 1).min(max_sel);
-            }
-            KeyCode::Backspace => {
-                if transcript.filtering {
-                    if key.modifiers.contains(KeyModifiers::CONTROL) {
-                        transcript.filter.clear();
-                    } else {
-                        transcript.filter.pop();
-                    }
-                    transcript.sel = 0;
-                }
             }
             KeyCode::Enter => {
                 if let Some(track) = transcript
@@ -872,15 +869,6 @@ impl Player {
                 }
             }
             _ => {}
-        }
-        // Typing while filtering narrows the list (handled after match so
-        // that `/`, Esc and navigation above keep working).
-        if transcript.filtering
-            && let KeyCode::Char(ch) = key.code
-            && ch != '/'
-        {
-            transcript.filter.push(ch);
-            transcript.sel = 0;
         }
     }
 

@@ -18,8 +18,10 @@ use tracing::warn;
 
 use crate::app::{YoutubeAPI, YoutubeResponse};
 use crate::config::Theme;
+use crate::input::TextInput;
 use crate::playlist::Playlist;
 use crate::sidebar::Sidebar;
+use crate::spectrum::Spectrum;
 use crate::utility::format_time;
 
 /// Which screen the player TUI must show.
@@ -136,8 +138,8 @@ pub enum PlaylistAiField {
 /// AI playlist generation form, shown over the playlist sidebar.
 pub struct PlaylistAiState {
     pub open: bool,
-    pub genre: String,
-    pub entries: String,
+    pub genre: TextInput,
+    pub entries: TextInput,
     pub field: PlaylistAiField,
     pub loading: bool,
     pub notice: String,
@@ -147,10 +149,12 @@ pub struct PlaylistAiState {
 
 impl Default for PlaylistAiState {
     fn default() -> Self {
+        let mut entries = TextInput::default();
+        entries.set("5");
         Self {
             open: false,
-            genre: String::new(),
-            entries: "5".to_string(),
+            genre: TextInput::default(),
+            entries,
             field: PlaylistAiField::Genre,
             loading: false,
             notice: String::new(),
@@ -164,7 +168,7 @@ impl PlaylistAiState {
     pub fn open(&mut self) {
         self.open = true;
         self.genre.clear();
-        self.entries = "5".to_string();
+        self.entries.set("5");
         self.field = PlaylistAiField::Genre;
         self.loading = false;
         self.notice.clear();
@@ -247,7 +251,7 @@ fn render_ai_field(
     f: &mut Frame<'_>,
     area: Rect,
     label: &str,
-    value: &str,
+    value: &TextInput,
     focused: bool,
     theme: &Theme,
 ) {
@@ -258,15 +262,10 @@ fn render_ai_field(
     } else {
         Style::default().fg(theme.player_fg()).bg(theme.player_bg())
     };
-    let text = if focused {
-        format!("{value}_")
-    } else {
-        value.to_string()
-    };
-    Paragraph::new(text)
-        .block(Block::bordered().title_top(label.to_string()).style(style))
-        .style(style)
-        .render(area, f.buffer_mut());
+    let block = Block::bordered().title_top(label.to_string()).style(style);
+    let inner = block.inner(area);
+    block.render(area, f.buffer_mut());
+    value.render(inner, f.buffer_mut(), focused, style);
 }
 
 /// Everything [`draw_screen`] needs for one frame.
@@ -282,6 +281,8 @@ pub struct DrawCtx<'a> {
     pub playlist_ai: &'a mut PlaylistAiState,
     pub media: Media<'a>,
     pub artwork: &'a mut Option<ratatui_image::protocol::StatefulProtocol>,
+    /// Shown in the artwork slot when a local file has no artwork.
+    pub spectrum: Option<&'a mut Spectrum>,
     pub theme: &'a Theme,
     pub sidebar: &'a mut Sidebar,
 }
@@ -294,7 +295,12 @@ pub fn draw_screen(ctx: &mut DrawCtx<'_>, f: &mut Frame<'_>) {
             let (main_area, sidebar_area) =
                 split_shell(f.area(), ctx.sidebar.open || ctx.playlist.open);
             let [artwork_area, panel_area] = split_player(main_area);
-            render_artwork(f, artwork_area, ctx.artwork);
+            match &mut ctx.spectrum {
+                Some(spectrum) if ctx.artwork.is_none() => {
+                    spectrum.render(f, artwork_area, ctx.playback.time, ctx.theme)
+                }
+                _ => render_artwork(f, artwork_area, ctx.artwork),
+            }
             match view {
                 ActiveView::Search => ctx.search.render(f, panel_area, ctx.theme),
                 ActiveView::Transcript => ctx.transcript.render(f, panel_area, ctx.theme),
@@ -402,11 +408,34 @@ pub fn render_artwork(
     }
 }
 
+/// Bordered one-line input with a fixed prompt in front of the text.
+fn render_prompt(
+    f: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    prompt: &str,
+    input: &TextInput,
+    focused: bool,
+    style: Style,
+) {
+    let block = Block::bordered()
+        .title_top(title.to_string())
+        .title_alignment(HorizontalAlignment::Center)
+        .style(style);
+    let inner = block.inner(area);
+    block.render(area, f.buffer_mut());
+    let width = prompt.chars().count() as u16;
+    let [label, field] =
+        Layout::horizontal([Constraint::Length(width), Constraint::Fill(1)]).areas(inner);
+    Paragraph::new(prompt).render(label, f.buffer_mut());
+    input.render(field, f.buffer_mut(), focused, style);
+}
+
 /// Youtube search popup (query input + results list).
 pub struct SearchView<'a> {
     pub results: &'a [(String, YoutubeResponse)],
     pub selected: &'a mut ListState,
-    pub query: &'a str,
+    pub query: &'a TextInput,
     pub api: Option<YoutubeAPI>,
     /// A background search is running (list area shows a loading status).
     pub searching: bool,
@@ -417,14 +446,8 @@ pub struct SearchView<'a> {
 impl SearchView<'_> {
     pub fn render(&mut self, f: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let areas = Layout::vertical([Constraint::Length(3), Constraint::Fill(3)]).split(area);
-        Paragraph::new(format!("YTSearch: {}", self.query))
-            .block(
-                Block::bordered()
-                    .title_top("Search")
-                    .title_alignment(HorizontalAlignment::Center)
-                    .style(Style::default().fg(theme.player_fg()).bg(theme.player_bg())),
-            )
-            .render(areas[0], f.buffer_mut());
+        let style = Style::default().fg(theme.player_fg()).bg(theme.player_bg());
+        render_prompt(f, areas[0], "Search", "YTSearch: ", self.query, true, style);
         if self.results.is_empty() {
             let status = if self.searching {
                 "Searching… (Esc to cancel)".to_string()
@@ -651,7 +674,7 @@ pub struct TranscriptState {
     pub picking: bool,
     pub tracks: Vec<TranscriptTrack>,
     pub selected: Option<TranscriptTrack>,
-    pub filter: String,
+    pub filter: TextInput,
     pub filtering: bool,
     pub sel: usize,
     pub list_error: String,
@@ -705,7 +728,7 @@ impl TranscriptTrack {
 impl TranscriptState {
     /// Tracks matching the `/` filter (case-insensitive).
     pub fn visible_tracks(&self) -> Vec<&TranscriptTrack> {
-        let q = self.filter.to_lowercase();
+        let q = self.filter.text().to_lowercase();
         self.tracks
             .iter()
             .filter(|t| q.is_empty() || t.label().to_lowercase().contains(&q))
@@ -757,18 +780,13 @@ impl TranscriptState {
 
     fn render_picker(&self, f: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let areas = Layout::vertical([Constraint::Length(3), Constraint::Fill(3)]).split(area);
-        Paragraph::new(format!("/{}", self.filter))
-            .block(
-                Block::bordered()
-                    .title_top(if self.filtering {
-                        "Filter (typing…)"
-                    } else {
-                        "Filter (/ to edit)"
-                    })
-                    .title_alignment(HorizontalAlignment::Center)
-                    .style(Style::default().fg(theme.player_fg()).bg(theme.player_bg())),
-            )
-            .render(areas[0], f.buffer_mut());
+        let title = if self.filtering {
+            "Filter (typing…)"
+        } else {
+            "Filter (/ to edit)"
+        };
+        let style = Style::default().fg(theme.player_fg()).bg(theme.player_bg());
+        render_prompt(f, areas[0], title, "/", &self.filter, self.filtering, style);
         let panel = || {
             Block::bordered().style(Style::default().fg(theme.player_fg()).bg(theme.player_bg()))
         };

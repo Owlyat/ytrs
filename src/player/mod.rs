@@ -6,14 +6,16 @@ use crate::app::midi::{
 use crate::app::{AppAction, LaunchOptions, YoutubeAPI, YoutubeResponse};
 use crate::cli::{Cli, ImgProtocol};
 use crate::config::Theme;
+use crate::input::TextInput;
 use crate::mpv::{MpvIpc, MpvSpawnOptions};
 use crate::playlist::{Playlist, PlaylistItem};
 use crate::search::{SearchTask, SuggestCursor, SuggestTask, ThumbTask};
 use crate::sidebar::Sidebar;
+use crate::spectrum::Spectrum;
 use crate::ui;
 use anyhow::Result;
 use image::DynamicImage;
-use lofty::file::{TaggedFile, TaggedFileExt};
+use lofty::file::TaggedFile;
 use lofty::probe::Probe;
 use midir::{MidiInput, MidiOutput};
 use ratatui::crossterm::event::read;
@@ -62,28 +64,29 @@ impl Player {
         player.run_tui(&mut response, &mut thumbnail, launch).await;
     }
     fn make_picker(pref: ImgProtocol) -> Option<picker::Picker> {
-        match picker::Picker::from_query_stdio() {
-            Ok(mut picker) => {
-                match pref {
-                    ImgProtocol::Halfblocks => {
-                        picker.set_protocol_type(picker::ProtocolType::Halfblocks)
-                    }
-                    ImgProtocol::Kitty => picker.set_protocol_type(picker::ProtocolType::Kitty),
-                    ImgProtocol::Iterm2 => picker.set_protocol_type(picker::ProtocolType::Iterm2),
-                    ImgProtocol::Auto => {}
-                }
-                debug!(
-                    protocol = ?picker.protocol_type(),
-                    font_size = ?picker.font_size(),
-                    "picker: graphics protocol selected"
-                );
-                Some(picker)
-            }
-            Err(e) => {
-                debug!(?e, "picker: terminal query failed, no artwork");
-                None
-            }
+        // A failed query must not disable artwork: half-blocks work anywhere.
+        let mut picker = picker::Picker::from_query_stdio().unwrap_or_else(|e| {
+            warn!(?e, "picker: terminal query failed, using half-blocks");
+            picker::Picker::halfblocks()
+        });
+        // WezTerm advertises Sixel, which often draws nothing there (notably
+        // on Windows), so prefer its iTerm2 support. ratatui-image only does
+        // this when WEZTERM_EXECUTABLE is set, which is not always the case.
+        let wezterm = std::env::var("TERM_PROGRAM").is_ok_and(|t| t == "WezTerm");
+        match pref {
+            ImgProtocol::Halfblocks => picker.set_protocol_type(picker::ProtocolType::Halfblocks),
+            ImgProtocol::Sixel => picker.set_protocol_type(picker::ProtocolType::Sixel),
+            ImgProtocol::Kitty => picker.set_protocol_type(picker::ProtocolType::Kitty),
+            ImgProtocol::Iterm2 => picker.set_protocol_type(picker::ProtocolType::Iterm2),
+            ImgProtocol::Auto if wezterm => picker.set_protocol_type(picker::ProtocolType::Iterm2),
+            ImgProtocol::Auto => {}
         }
+        debug!(
+            protocol = ?picker.protocol_type(),
+            font_size = ?picker.font_size(),
+            "picker: graphics protocol selected"
+        );
+        Some(picker)
     }
 
     /// Spawn mpv from launch options, apply the audio output device,
@@ -232,27 +235,27 @@ impl Player {
             ratatui::restore();
             return;
         }
-        // MIDI runtime: restore saved ports by name, falling back to the
-        // first available port when nothing was saved. Reconfigurable at
-        // runtime in the setup menu (`e`), where selections are persisted.
+        // MIDI runtime: ports saved in midi.toml are always opened. With `-m`,
+        // a never-configured side also takes the first available port.
+        // Reconfigurable at runtime in the setup menu (`e`), which persists.
         debug!("run_tui: initializing MIDI runtime");
         let mut midi = MidiRuntime::new();
-        if launch.midi {
-            let saved = MidiConfig::load();
+        let saved = MidiConfig::load();
+        if launch.midi || !saved.input.is_empty() || !saved.output.is_empty() {
             let in_names = midi_input_names();
             let out_names = midi_output_names();
             let in_sel = port_index_for(&in_names, &saved.input, 0);
             let out_sel = port_index_for(&out_names, &saved.output, 0);
             debug!(?saved, in_sel, out_sel, "run_tui: restored MIDI port config");
-            // Empty = never configured: keep the original auto-connect.
-            let in_port = if saved.input.is_empty() {
+            // Empty = never configured: auto-connect only when asked with `-m`.
+            let in_port = if saved.input.is_empty() && launch.midi {
                 MidiInput::new("ytrs-midi-in")
                     .ok()
                     .and_then(|m| m.ports().first().cloned())
             } else {
                 midi_input_port_at(in_sel)
             };
-            let out_port = if saved.output.is_empty() {
+            let out_port = if saved.output.is_empty() && launch.midi {
                 MidiOutput::new("ytrs-midi-out")
                     .ok()
                     .and_then(|m| m.ports().first().cloned())
@@ -273,7 +276,7 @@ impl Player {
         let mut open_popup = false;
         let mut videos_list: Vec<(String, YoutubeResponse)> = Vec::new();
         let mut selected_list_item = ListState::default();
-        let mut popup_query = String::new();
+        let mut popup_query = TextInput::default();
         let mut search_task: Option<SearchTask> = None;
         let mut search_error: Option<String> = None;
         let mut suggestion = ui::SuggestionState::default();
@@ -296,6 +299,7 @@ impl Player {
         let mut theme = Theme::load();
         let (_, output_dir) = crate::download::get_libs_path(&self.args);
         let mut sidebar = Sidebar::new();
+        let mut spectrum = Spectrum::new(crate::download::get_libs(&self.args).ffmpeg);
 
         // TUI Main Loop
         debug!("player: entering TUI main loop");
@@ -445,7 +449,7 @@ impl Player {
                         let start = playlist.len();
                         let count = result.entries.len();
                         let requested =
-                            playlist_ai.entries.trim().parse::<usize>().unwrap_or(count);
+                            playlist_ai.entries.text().trim().parse::<usize>().unwrap_or(count);
                         for entry in result.entries {
                             playlist.add(PlaylistItem::Stream(Box::new(entry)));
                         }
@@ -454,7 +458,7 @@ impl Player {
                             playlist_ai.notice = warning;
                             let remaining = requested.saturating_sub(count);
                             if remaining > 0 {
-                                playlist_ai.entries = remaining.to_string();
+                                playlist_ai.entries.set(remaining.to_string());
                                 playlist_ai.entries_fresh = true;
                             }
                         } else {
@@ -514,6 +518,13 @@ impl Player {
                 debug!(lines = transcript.summary.len(), "run_tui: summary done");
             }
 
+            // Local file without artwork: analyse it for the spectrum bars.
+            let bars_for = match (&response, &file) {
+                (None, Some((_, path))) if img.is_none() || launch.no_art => Some(path.as_str()),
+                _ => None,
+            };
+            spectrum.update(bars_for).await;
+
             if let Err(e) = term.draw(|f| {
                 let mut ctx = ui::DrawCtx {
                     playback: ui::Playback {
@@ -542,6 +553,7 @@ impl Player {
                     } else {
                         &mut img
                     },
+                    spectrum: bars_for.is_some().then_some(&mut spectrum),
                     theme: &theme,
                     sidebar: &mut sidebar,
                 };
@@ -780,15 +792,7 @@ impl Player {
                         Ok(file) => match file.read() {
                             Ok(tagged_file) => {
                                 debug!("get_file: file read successfully");
-                                if let Some(tag) = tagged_file.primary_tag()
-                                    && let Some(pic) = tag.pictures().first()
-                                    && let Ok(dyn_img) = image::load_from_memory(pic.data())
-                                    && let Some(picker) = picker
-                                {
-                                    debug!("get_file: found album art");
-                                    let protocole = picker.new_resize_protocol(dyn_img.clone());
-                                    *img = Some(protocole);
-                                }
+                                *img = Self::album_art(&tagged_file, &f, picker);
                                 Some((tagged_file, f.to_string_lossy().to_string()))
                             }
                             Err(e) => {
@@ -827,14 +831,15 @@ impl Player {
         Some((tagged, path.to_string_lossy().to_string()))
     }
 
-    /// Album art of tagged audio as an image protocol, if any.
+    /// Artwork of a local file (embedded or next to it) as an image protocol.
     fn album_art(
         tagged: &TaggedFile,
+        path: &Path,
         picker: Option<&picker::Picker>,
     ) -> Option<ratatui_image::protocol::StatefulProtocol> {
-        let pic = tagged.primary_tag()?.pictures().first()?;
-        let dyn_img = image::load_from_memory(pic.data()).ok()?;
-        Some(picker?.new_resize_protocol(dyn_img))
+        let picker = picker?;
+        let dyn_img = crate::artwork::load(tagged, path)?;
+        Some(picker.new_resize_protocol(dyn_img))
     }
 
     /// Load a stream response into mpv (thumbnail + stream) and remember it.
@@ -877,9 +882,8 @@ impl Player {
                     Ok(_) => debug!("play_item: loadfile command succeeded"),
                     Err(e) => error!(?e, "play_item: loadfile command FAILED"),
                 }
-                if let Some(art) = Self::album_art(&tagged, picker) {
-                    *img = Some(art);
-                }
+                // Replace even when empty, so the previous cover doesn't linger.
+                *img = Self::album_art(&tagged, Path::new(&path), picker);
                 *file = Some((tagged, name));
             }
             None => error!(?path, "play_item: could not read local file"),

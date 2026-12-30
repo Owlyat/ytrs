@@ -204,11 +204,13 @@ pub(crate) async fn fetch_yt_thumbnail(video_id: &str) -> Result<DynamicImage> {
 /// a thumbnail: a second full fetch on top of the playback future overflows the
 /// main thread's stack and kills the TUI.
 pub(crate) async fn fetch_response_thumbnail(res: &YoutubeResponse) -> Result<DynamicImage> {
-    let url = thumb_url_best(res).map(|(_, url)| url);
-    match url {
-        Some(url) => fetch_image(&url).await,
-        None => fetch_yt_thumbnail(&res.get_id()).await,
+    if let Some((_, url)) = thumb_url_best(res) {
+        match fetch_image(&url).await {
+            Ok(img) => return Ok(img),
+            Err(e) => tracing::warn!(?e, "thumbnail: listed URL failed, trying fallback"),
+        }
     }
+    fetch_yt_thumbnail(&res.get_id()).await
 }
 
 /// Largest known thumbnail `(id, url)` of a response.
